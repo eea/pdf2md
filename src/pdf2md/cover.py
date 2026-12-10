@@ -128,7 +128,7 @@ def extract_cover_metadata(
         return _EMPTY_COVER_FIELDS.copy(), 0.0
 
     from .cost import usage_cost
-    from .llm_client import call_vision
+    from .llm_client import MINIMAL_REASONING, call_vision
     from .prompt import parse_prompt_file
 
     try:
@@ -156,6 +156,7 @@ def extract_cover_metadata(
             timeout=timeout,
             max_tokens=COVER_MAX_TOKENS,
             response_format={"type": "json_object"},
+            reasoning=MINIMAL_REASONING,
             return_usage=True,
         )
     except Exception as exc:
