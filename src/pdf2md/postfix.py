@@ -7,7 +7,7 @@ from .llm_client import _post_with_retries
 
 _MIN_TABLE_PCT = 0.70
 _MIN_FRAGMENT_LEN = 8
-_REPAIR_MODEL = 'google/gemini-2.5-flash'
+_REPAIR_MODEL = 'google/gemini-3.5-flash'
 
 # recovered tables are anchored in place (like missing text), never appended: a marker
 # is dropped on the surviving text above the table's source position, then filled

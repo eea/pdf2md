@@ -37,11 +37,11 @@ CONFIG_DIR = Path.home() / ".pdf2md"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
 # Validated best cost/quality for table-heavy docs (MODEL_EVALUATION.md); override with --model.
-DEFAULT_MODEL = "google/gemini-2.5-flash"
+DEFAULT_MODEL = "google/gemini-3.5-flash"
 
 # Pre-flight large-doc guard. With tail-only output continuation the binding wall is the
 # source PDF fitting the model's context window (its text footprint ≈ text_chars/4 tokens),
-# not the output length. Tied to gemini-2.5-flash's ~1M-token window; conservative so we
+# not the output length. Tied to gemini-3.5-flash's ~1M-token window; conservative so we
 # warn with headroom before the ~1200-page hard wall. Warn only — no split fallback.
 _CONTEXT_WINDOW_TOKENS = 1_000_000
 _LARGE_DOC_TOKENS = int(0.7 * _CONTEXT_WINDOW_TOKENS)

@@ -584,7 +584,7 @@ def check_model_fit(model: str, pages: int = 0, limits: dict = None) -> list:
             notes.append({"level": "error", "msg": (
                 f"{model} does not accept file input (supports: {', '.join(mods)}) — "
                 f"it cannot read PDFs. Use a file-capable model such as "
-                f"google/gemini-2.5-flash.")})
+                f"google/gemini-3.5-flash.")})
         ctx = meta.get("context_length")
         if ctx and pages and pages * _TOKENS_PER_PAGE > ctx * 0.9:
             notes.append({"level": "error", "msg": (
@@ -601,8 +601,7 @@ def check_model_fit(model: str, pages: int = 0, limits: dict = None) -> list:
         notes.append({"level": "info", "msg": (
             "Long published documents can trip copyright/recitation guardrails on some "
             "models (seen with gemini-pro variants): coverage collapses with no clear "
-            "error. If that happens, switch models — google/gemini-2.5-flash has not "
-            "shown this behaviour.")})
+            "error. If that happens, switch models.")})
     return notes
 
 
@@ -776,8 +775,7 @@ def _post_with_retries(*, api_key: str, payload: dict, label: str, timeout: int,
                         f"{label}: generation blocked by the model's content guardrails "
                         f"(finish_reason={finish}). This typically means copyright/"
                         f"recitation protection refused to reproduce the document — "
-                        f"common for published PDFs on some models. Use a model without "
-                        f"recitation blocking, e.g. google/gemini-2.5-flash."
+                        f"common for published PDFs on some models. Try a different model."
                     )
                 # Truncation (hit output-token ceiling): conversion passes
                 # allow_truncation to continue across calls; detect/postfix have small
@@ -791,8 +789,7 @@ def _post_with_retries(*, api_key: str, payload: dict, label: str, timeout: int,
                             f"{label}: the model consumed {spent} completion tokens but "
                             f"returned no text. Its reasoning may have exhausted the "
                             f"budget, or content/copyright guardrails suppressed the "
-                            f"output. Try a non-reasoning model such as "
-                            f"google/gemini-2.5-flash."
+                            f"output. Try a non-reasoning or different model."
                         )
                     raise RuntimeError(
                         f"Output truncated for {label}: the model hit its output-token "
@@ -817,7 +814,7 @@ def _post_with_retries(*, api_key: str, payload: dict, label: str, timeout: int,
                     hint = (f" The model consumed {spent} completion tokens yet returned "
                             f"no text — its reasoning may have exhausted the budget, or "
                             f"content/copyright guardrails suppressed the output. Try a "
-                            f"non-reasoning model such as google/gemini-2.5-flash.")
+                            f"non-reasoning or different model.")
                 last_exc = RuntimeError(f"empty response (finish_reason={finish}).{hint}")
                 time.sleep(3 * attempt)
                 continue

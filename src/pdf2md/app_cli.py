@@ -212,7 +212,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--figure-model", default=None,
                    help="model for Phase-1 figure detection (default: same as --model)")
     p.add_argument("--repair-model", default=None,
-                   help="model for repair / table-crop calls (default: google/gemini-2.5-flash)")
+                   help="model for repair / table-crop calls (default: google/gemini-3.5-flash)")
     p.add_argument("--template", type=str, default=None, metavar="TEMPLATE",
                    help="path or URL to a .qmd template file; its YAML frontmatter is injected into the conversion prompt (with --format qmd or gfm)")
     p.add_argument("--render", action="store_true", help="render .qmd to PDF via Quarto/Typst")

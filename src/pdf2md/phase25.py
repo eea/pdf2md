@@ -139,7 +139,7 @@ def _append_unplaced_figures(qmd_text, unplaced, media_dirname):
 def run_phase25(qmd_path: Path, detections_path: Path,
                 working_pdf: Path | None = None,
                 api_key: str = '',
-                rescue_model: str = 'google/gemini-2.5-flash',
+                rescue_model: str = 'google/gemini-3.5-flash',
                 timeout: int = 120) -> dict:
     """Run Phase 2.5 figure rescue on a completed .qmd.
 

@@ -22,7 +22,7 @@ _COVER_PROMPT = (
 )
 
 # flash is plenty for a tiny structured extraction; no need for the detection model
-DEFAULT_COVER_MODEL = "google/gemini-2.5-flash"
+DEFAULT_COVER_MODEL = "google/gemini-3.5-flash"
 # keep the cap low so the upfront affordability check (balance >= max_tokens) passes
 COVER_MAX_TOKENS = 512
 
