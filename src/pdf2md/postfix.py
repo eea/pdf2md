@@ -199,6 +199,50 @@ def run_postfix(qmd_path, verify_results, out_dir, *, api_key=None, passes=1, me
     if n_tblblank:
         summary['postfixes_applied'].append(
             'tables: separated {} table(s) glued to a caption/heading'.format(n_tblblank))
+    # the source's bold section labels ("Definition:", "Appearance:") come through as
+    # plain text, or as headings Quarto then numbers
+    cleaned, n_labels = _restore_bold_labels(
+        cleaned, _body_pdf(out_dir, Path(qmd_path).stem))
+    if n_labels:
+        summary['postfixes_applied'].append(
+            'headings: restored bold on {} source label(s)'.format(n_labels))
+    # markdown safety: a heading glued to the paragraph above renders as literal `###`
+    cleaned, n_hdrblank = _ensure_heading_blanks(cleaned)
+    if n_hdrblank:
+        summary['postfixes_applied'].append(
+            'headings: separated {} heading(s) glued to a paragraph'.format(n_hdrblank))
+    # markdown safety: a list glued to the paragraph above renders as literal `*` text
+    cleaned, n_lstblank = _ensure_list_blanks(cleaned)
+    if n_lstblank:
+        summary['postfixes_applied'].append(
+            'lists: separated {} list(s) glued to a paragraph'.format(n_lstblank))
+    # the convert LLM skips background-color on big tables; sample it from the PDF
+    cleaned, n_tblcolor = _colorize_tables(cleaned, _body_pdf(out_dir, Path(qmd_path).stem))
+    cleaned, n_tblmerge = _merge_continued_tables(
+        cleaned, _body_pdf(out_dir, Path(qmd_path).stem))
+    if n_tblmerge:
+        from .tablefix.transforms import stamp_html_colgroups
+        cleaned, _ = stamp_html_colgroups(cleaned)   # re-measure the joined columns
+        summary['postfixes_applied'].append(
+            'tables: rejoined {} table(s) split across source pages'.format(n_tblmerge))
+    cleaned, n_tblfont = _apply_table_font_size(cleaned)
+    if n_tblfont:
+        summary['postfixes_applied'].append(
+            'tables: set {} table(s) at the source font size'.format(n_tblfont))
+    if n_tblcolor:
+        summary['postfixes_applied'].append(
+            'tables: restored background colour on {} cell(s)'.format(n_tblcolor))
+    # markdown safety: consecutive image lines are one paragraph -> inline images
+    # with their captions discarded; restore blocks and the source's grid
+    try:
+        _det = json.loads((Path(out_dir) / 'detections.json').read_text(encoding='utf-8'))
+        _figs = _det.get('figures', [])
+    except Exception:                          # noqa: BLE001 — layout is best-effort
+        _figs = []
+    cleaned, n_imggrid = _group_image_rows(cleaned, _figs)
+    if n_imggrid:
+        summary['postfixes_applied'].append(
+            'figures: restored captions on {} image group(s)'.format(n_imggrid))
     # markdown safety: a |---| separator mid-table (glued/continued tables) breaks rendering
     cleaned, n_midsep = _fix_midtable_separators(cleaned)
     if n_midsep:
@@ -553,6 +597,506 @@ def _ensure_pipe_table_blanks(text):
     return '\n'.join(out), n
 
 
+# ── Table cell colours ────────────────────────────────────────────────────────
+# The convert LLM is told to put background-color on every <td> (see the prompt's
+# COLORS section) but silently skips it on big tables — styling 50+ cells roughly
+# doubles the output tokens. The colours are still in the PDF as vector fills, so
+# read them back instead of asking the model again.
+_TD_RE = re.compile(r'(<td\b[^>]*>)(.*?)(</td\s*>)', re.DOTALL | re.IGNORECASE)
+_TABLE_BLOCK_RE = re.compile(r'<table\b.*?</table\s*>', re.DOTALL | re.IGNORECASE)
+_STYLE_IN_TAG_RE = re.compile(r'style\s*=\s*(["\'])(.*?)\1', re.DOTALL | re.IGNORECASE)
+_CELL_FILL_MIN_W = 20.0    # ignore rules, borders and hairlines
+_CELL_FILL_MIN_H = 8.0
+_WHITE_LEVEL = 0.97        # near-white is "no fill" — leave the cell unstyled
+_PROBE_MIN_CHARS = 12      # a cell text long enough to locate a page with
+_PROBE_CELLS = 6           # how many such cells to probe per table
+
+
+def _cell_text_of(html_fragment):
+    """Plain text of a cell: tags stripped, entities decoded, whitespace collapsed."""
+    import html as _html
+    return ' '.join(_html.unescape(re.sub(r'<[^>]+>', ' ', html_fragment)).split())
+
+
+def _page_fills(page, fitz):
+    """Cell-sized filled rects on a page as (rect, '#RRGGBB'), skipping near-white."""
+    out = []
+    for drawing in page.get_drawings():
+        fill = drawing.get('fill')
+        if 'f' not in drawing['type'] or not fill:
+            continue
+        rect = fitz.Rect(drawing['rect'])
+        if rect.width < _CELL_FILL_MIN_W or rect.height < _CELL_FILL_MIN_H:
+            continue
+        if all(c >= _WHITE_LEVEL for c in fill[:3]):
+            continue
+        out.append((rect, '#%02X%02X%02X' % tuple(int(round(c * 255)) for c in fill[:3])))
+    return out
+
+
+def _fill_under(text, page, fills, fitz):
+    """The colour of the smallest filled rect containing this text on the page.
+
+    Smallest wins so a cell fill beats the row/table background painted behind it.
+    """
+    if not text:
+        return None
+    for probe in (text[:60], text[:30]):
+        try:
+            hits = page.search_for(probe)
+        except Exception:                      # noqa: BLE001 — odd glyphs, keep going
+            hits = None
+        # search_for is CASE-INSENSITIVE, so a short cell text matches its neighbours:
+        # "URBAN" in the MAES column hit "1. Urban" two columns away and the cell was
+        # painted that column's red. With more than one hit there is no way to tell
+        # which is this cell, so decline rather than guess.
+        if len(hits or []) != 1:
+            continue
+        rect = hits[0]
+        mid = fitz.Point((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2)
+        covering = [f for f in fills if f[0].contains(mid)]
+        if covering:
+            return min(covering, key=lambda f: f[0].get_area())[1]
+    return None
+
+
+def _with_background(open_tag, color):
+    """Add background-color to a <td> tag, merging into an existing style attr."""
+    decl = 'background-color:%s' % color
+    m = _STYLE_IN_TAG_RE.search(open_tag)
+    if not m:
+        return open_tag[:-1].rstrip() + ' style="%s">' % decl
+    if 'background-color' in m.group(2).lower():
+        return open_tag                        # the model already coloured this cell
+    body = m.group(2).rstrip().rstrip(';')
+    return open_tag[:m.start(2)] + (body + '; ' + decl if body else decl) + open_tag[m.end(2):]
+
+
+# A long table is printed one grid per page, each repeating the header, so detection
+# makes one slot per page and the reader fills them independently — the document ends
+# up with N tables where the source has one. Rejoin them when the evidence is
+# unambiguous: identical headers, and nothing between the two but the fence boundary.
+_HTML_FENCE_TABLE_RE = re.compile(
+    # the opening tag carries attributes (the sampled font size), so match <table …>
+    r'```\{=html\}\n(?P<table><table\b[^>]*>.*?</table>)\n```', re.DOTALL | re.IGNORECASE)
+# A footnote definition often lands between the two halves — the converter emits it
+# wherever its reference fell, which is nondeterministic. It is not content that
+# separates a table from its continuation, so carry it past the join instead of
+# refusing to merge.
+_FOOTNOTE_DEF_RE = re.compile(r'^\[\^[^\]]+\]:')
+
+
+def _locate_table_page(doc, cells):
+    """Index of the page whose text matches most of this table's cells, or None."""
+    probes = [c for c in cells if len(c) >= _PROBE_MIN_CHARS][:_PROBE_CELLS]
+    if not probes:
+        return None
+    best_n, best_i = 0, None
+    for i in range(doc.page_count):
+        n = sum(1 for probe in probes if doc[i].search_for(probe[:40]))
+        if n > best_n:
+            best_n, best_i = n, i
+    return best_i
+
+
+def _header_cells(table):
+    row = re.search(r'<tr[^>]*>(.*?)</tr\s*>', table, re.DOTALL | re.IGNORECASE)
+    if not row:
+        return []
+    return [_cell_text_of(c).lower()
+            for c in re.findall(r'<t[dh][^>]*>(.*?)</t[dh]\s*>', row.group(1),
+                                re.DOTALL | re.IGNORECASE)]
+
+
+# Quarto's Typst writer drops CSS font-size, and the theme pins table cells at 9pt,
+# so an ambient "#set text" cannot reach them either. A `show table.cell` rule can —
+# bracket the table with one and restore the theme's size afterwards. Runs after the
+# merge so a joined table is sized once, as a whole.
+_TABLE_FONT_ATTR_RE = re.compile(
+    r'```\{=html\}\n<table style="font-size:(?P<pt>[\d.]+)pt">(?P<rest>.*?</table>)\n```',
+    re.DOTALL | re.IGNORECASE)
+_THEME_CELL_PT = 9          # matches typst-template.typ's show table.cell rule
+
+
+def _apply_table_font_size(text):
+    """Turn the sampled font-size attribute into a scoped Typst rule. (text, n)."""
+    def _one(m):
+        return ('```{=typst}\n#show table.cell: set text(size: %spt)\n```\n\n'
+                '```{=html}\n<table>%s\n```\n\n'
+                '```{=typst}\n#show table.cell: set text(size: %dpt)\n```'
+                % (m.group('pt'), m.group('rest'), _THEME_CELL_PT))
+    return _TABLE_FONT_ATTR_RE.subn(_one, text)
+
+
+def _merge_continued_tables(text, body_pdf):
+    """Join consecutive HTML tables that are one source table split across pages.
+
+    Returns (new_text, n_merges). The second table's repeated header row is dropped.
+    Three conditions must all hold: identical header cells, nothing but whitespace
+    between the two blocks, and the second table printed on the page AFTER the first.
+    The page test is what separates a continuation from sibling tables that merely
+    share a header — this document has three such 2-row tables, two of them on the
+    same source page, which the first two tests alone would have fused.
+    """
+    blocks = list(_HTML_FENCE_TABLE_RE.finditer(text or ''))
+    if len(blocks) < 2:
+        return text, 0
+    try:
+        import fitz
+        doc = fitz.open(str(body_pdf))
+    except Exception as exc:                    # noqa: BLE001 — merging is best-effort
+        log.debug('table merge skipped (%s)', exc)
+        return text, 0
+    try:
+        pages = [_locate_table_page(doc, [_cell_text_of(m.group(2))
+                                          for m in _TD_RE.finditer(b.group('table'))])
+                 for b in blocks]
+    finally:
+        doc.close()
+    merges, out, last = 0, [], 0
+    i = 0
+    while i < len(blocks) - 1:
+        a, b = blocks[i], blocks[i + 1]
+        between = text[a.end():b.start()]
+        head_a, head_b = _header_cells(a.group('table')), _header_cells(b.group('table'))
+        pa, pb = pages[i], pages[i + 1]
+        carried = [ln for ln in between.split('\n') if ln.strip()]
+        if (not head_a or head_a != head_b or pa is None or pb is None or pb != pa + 1
+                or any(not _FOOTNOTE_DEF_RE.match(ln.strip()) for ln in carried)):
+            i += 1
+            continue
+        # drop the continuation's repeated header, splice its rows onto the first
+        rows_b = re.search(r'<table[^>]*>(.*)</table\s*>', b.group('table'),
+                           re.DOTALL | re.IGNORECASE).group(1)
+        # the continuation carries its own <colgroup>; spliced mid-table it makes the
+        # markup invalid and Pandoc drops the whole table without a word
+        rows_b = re.sub(r'<colgroup>.*?</colgroup>\s*', '', rows_b,
+                        flags=re.DOTALL | re.IGNORECASE)
+        rows_b = re.sub(r'<thead[^>]*>.*?</thead\s*>', '', rows_b,
+                        flags=re.DOTALL | re.IGNORECASE)
+        rows_b = re.sub(r'<tr[^>]*>.*?</tr\s*>', '', rows_b, count=1,
+                        flags=re.DOTALL | re.IGNORECASE)
+        joined = a.group('table').replace('</table>', rows_b.rstrip() + '\n</table>')
+        # the surviving colgroup was measured on the first half alone; the joined
+        # table has the other half's content in the same columns, so drop it and let
+        # the caller re-stamp against everything the table now holds
+        joined = re.sub(r'<colgroup>.*?</colgroup>\s*', '', joined,
+                        flags=re.DOTALL | re.IGNORECASE)
+        out.append(text[last:a.start()])
+        out.append('```{=html}\n' + joined + '\n```')
+        if carried:                             # re-emit below the joined table
+            out.append('\n\n' + '\n\n'.join(ln.strip() for ln in carried))
+        last = b.end()
+        merges += 1
+        i += 2                                  # the pair is consumed
+    if not merges:
+        return text, 0
+    out.append(text[last:])
+    return ''.join(out), merges
+
+
+def _colorize_tables(text, body_pdf):
+    """Restore table cell background colours by sampling the source PDF.
+
+    Deterministic: each cell's text is located on the page the table came from and
+    takes the colour of the fill beneath it. A cell that can't be located keeps
+    exactly what it has, so this can only add styling, never change content.
+    Returns (new_text, n_cells_coloured).
+
+    Nested tables inside a cell aren't handled — the <td> match is non-greedy and
+    would stop at the inner cell's close tag.
+    """
+    if not _TABLE_BLOCK_RE.search(text or ''):
+        return text, 0
+    try:
+        import fitz
+        doc = fitz.open(str(body_pdf))
+    except Exception as exc:                   # noqa: BLE001 — colours are best-effort
+        log.debug('table colours skipped (%s)', exc)
+        return text, 0
+
+    coloured = [0]
+    try:
+        page_fills = {}
+
+        def _fills_for(idx):
+            if idx not in page_fills:
+                page_fills[idx] = _page_fills(doc[idx], fitz)
+            return page_fills[idx]
+
+        def _colorize(table_m):
+            table = table_m.group(0)
+            cells = [_cell_text_of(m.group(2)) for m in _TD_RE.finditer(table)]
+            best_i = _locate_table_page(doc, cells)
+            if best_i is None:
+                return table
+            page, fills = doc[best_i], _fills_for(best_i)
+            if not fills:
+                return table
+
+            def _one(cell_m):
+                color = _fill_under(_cell_text_of(cell_m.group(2)), page, fills, fitz)
+                if not color:
+                    return cell_m.group(0)
+                tag = _with_background(cell_m.group(1), color)
+                if tag == cell_m.group(1):
+                    return cell_m.group(0)     # already coloured: nothing to report
+                coloured[0] += 1
+                return tag + cell_m.group(2) + cell_m.group(3)
+
+            return _TD_RE.sub(_one, table)
+
+        return _TABLE_BLOCK_RE.sub(_colorize, text), coloured[0]
+    finally:
+        doc.close()
+
+
+# A short label on its own line ("Definition:", "Appearance:", "This category
+# includes:") introduces the prose, list or figure grid beneath it. The source sets
+# these in bold; the converter usually emits them as plain text, so they read as
+# stray sentences — and where it emits them as a heading instead, Quarto numbers them
+# ("5.1 This category includes:"). Restore the source's own emphasis in both cases.
+_LABEL_LINE_RE = re.compile(r'^(?P<hashes>#{1,6}\s+)?(?P<text>[A-Z][^*#`|<>]{2,58}:)$')
+
+
+def _source_bold_lines(body_pdf):
+    """Normalised texts the source PDF sets entirely in bold."""
+    try:
+        import fitz
+        doc = fitz.open(str(body_pdf))
+    except Exception as exc:                    # noqa: BLE001 — emphasis is cosmetic
+        log.debug('bold-label scan skipped (%s)', exc)
+        return set()
+    bold = set()
+    try:
+        for page in doc:
+            for block in page.get_text('dict').get('blocks', []):
+                for line in block.get('lines', []):
+                    spans = [sp for sp in line['spans'] if sp['text'].strip()]
+                    if spans and all('bold' in sp['font'].lower() for sp in spans):
+                        text = ' '.join(''.join(sp['text'] for sp in spans).split())
+                        if text:
+                            bold.add(text.lower())
+    finally:
+        doc.close()
+    return bold
+
+
+def _restore_bold_labels(text, body_pdf):
+    """Bold the standalone labels the source prints in bold. Returns (text, n)."""
+    bold = _source_bold_lines(body_pdf)
+    if not bold:
+        return text, 0
+    lines = text.split('\n')
+    out, n, fence = [], 0, False
+    for ln in lines:
+        if ln.lstrip().startswith('```'):
+            fence = not fence
+            out.append(ln)
+            continue
+        m = None if fence else _LABEL_LINE_RE.match(ln.strip())
+        if m and ' '.join(m.group('text').split()).lower() in bold:
+            out.append('**%s**' % m.group('text'))   # never a heading: Quarto numbers those
+            n += 1
+        else:
+            out.append(ln)
+    return '\n'.join(out), n
+
+
+# An ATX heading needs a blank line above it (Pandoc's blank_before_header, on by
+# default). Without one the hashes are escaped and the heading renders as literal
+# "### Urban fabric" inside the paragraph above — 116 of them in a 226-page guide.
+# No blank line is needed after: the heading ends at the newline.
+_HEADING_LINE_RE = re.compile(r'^#{1,6}\s+\S')
+# A fenced div needs the blank line just as a heading does: without one Pandoc leaves
+# "::: {.tbl-caption} Table 3: List :::" as literal text in the paragraph, and the
+# raw-Typst styling inside it escapes into the rest of the document.
+_DIV_OPEN_RE = re.compile(r'^:::+\s*\{')
+
+
+def _ensure_heading_blanks(text):
+    """Insert the blank line an ATX heading or an opening ::: div needs above it.
+
+    Returns (text, n_fixed). Only the OPENING fence needs it — a bare ``:::`` closing
+    a div sits inside the block and is fine where it is.
+
+    Same rule and same repair as _ensure_list_blanks; front matter and fenced blocks
+    are skipped, and a raw-typst directive like "#set text(...)" cannot match because
+    the pattern requires whitespace after the hashes.
+    """
+    lines = text.split('\n')
+    out, n, fence = [], 0, False
+    start = 0
+    if lines and lines[0].strip() == '---':          # YAML front matter: copy verbatim
+        for i in range(1, len(lines)):
+            if lines[i].strip() in ('---', '...'):
+                start = i + 1
+                break
+    out.extend(lines[:start])
+    for ln in lines[start:]:
+        if ln.lstrip().startswith('```'):
+            fence = not fence
+        elif (not fence and out and out[-1].strip()
+                and (_HEADING_LINE_RE.match(ln) or _DIV_OPEN_RE.match(ln.lstrip()))):
+            out.append('')
+            n += 1
+        out.append(ln)
+    return '\n'.join(out), n
+
+
+# An image line: `![caption](path)` with optional `{attrs}`, alone on its line.
+_IMG_LINE_RE = re.compile(r'^!\[(?P<cap>.*?)\]\((?P<path>[^)]+)\)(?P<attr>\{[^}]*\})?\s*$')
+
+
+# Typst sizes an image to its container, so an image with no width attribute fills
+# the text column whatever the source did. A photo the guide printed 210pt wide then
+# renders at 441pt — 2.1x too big and at half the resolution (92 dpi -> 44). Carry the
+# source's own width across for figures narrower than the column; wider ones already
+# fill it, and an absolute width there would overflow the margin.
+_TEXT_COLUMN_PT = 451.0    # A4 minus the template's 2.54cm side margins
+_WIDTH_SLACK_PT = 10.0     # don't bother for a figure already at column width
+
+
+def _with_width(line, det, match):
+    """Add {width=Npt} from the source placement, unless the line has attrs already."""
+    if match.group('attr') or not det:
+        return line
+    bbox = det.get('bbox')
+    if not bbox:
+        return line
+    width = bbox[2] - bbox[0]
+    if not 0 < width < _TEXT_COLUMN_PT - _WIDTH_SLACK_PT:
+        return line                        # full-width figure: let it fill the column
+    return '%s{width=%.0fpt}' % (line.rstrip(), width)
+
+
+def _source_ncol(files, by_file):
+    """How many of these figures shared a row in the source PDF.
+
+    Figures on the same page whose bboxes overlap vertically were printed side by
+    side; the widest such row is the grid's column count. Unknown files (no
+    detection entry) simply don't vote; 1 means the source stacked them.
+    """
+    rows = []
+    for name in files:
+        det = by_file.get(name)
+        bbox = det.get('bbox') if det else None
+        if not bbox:
+            continue
+        page, y0, y1 = det.get('page'), bbox[1], bbox[3]
+        for row in rows:
+            if row['page'] == page and not (y1 <= row['y0'] or y0 >= row['y1']):
+                row['n'] += 1
+                row['y0'], row['y1'] = min(row['y0'], y0), max(row['y1'], y1)
+                break
+        else:
+            rows.append({'page': page, 'y0': y0, 'y1': y1, 'n': 1})
+    return max((r['n'] for r in rows), default=1)
+
+
+def _group_image_rows(text, figures):
+    """Give each image in a run its own block, wrapped in a Quarto layout div.
+
+    Consecutive image lines are ONE paragraph, so Pandoc emits them as inline
+    `#box(image(..))` and discards the alt text — every caption in a photo grid is
+    lost (256 of 378 images in a 226-page guide). Blank lines alone would restore the
+    captions but stack the grid one image per row; the layout div keeps both. The
+    column count is measured from the source geometry, not guessed.
+    Returns (new_text, n_groups)."""
+    by_file = {f['file']: f for f in (figures or []) if f.get('file')}
+    lines = text.split('\n')
+    out, n, i = [], 0, 0
+    in_div = False                             # inside a ::: layout div already written
+    while i < len(lines):
+        if not _IMG_LINE_RE.match(lines[i]):
+            stripped = lines[i].lstrip()
+            if stripped.startswith('::: {layout'):
+                in_div = True
+            elif stripped.startswith(':::'):
+                in_div = False
+            out.append(lines[i])
+            i += 1
+            continue
+        j = i
+        while j < len(lines) and _IMG_LINE_RE.match(lines[j]):
+            j += 1
+        run = lines[i:j]
+        i = j
+        names = [_IMG_LINE_RE.match(ln).group('path').rsplit('/', 1)[-1] for ln in run]
+        ncol = _source_ncol(names, by_file) if len(run) > 1 else 1
+        # a ::: div fence is itself a block boundary — no blank needed against it
+        before = bool(out and out[-1].strip() and not out[-1].lstrip().startswith(':::'))
+        after = bool(i < len(lines) and lines[i].strip()
+                     and not lines[i].lstrip().startswith(':::'))
+        if len(run) == 1 and not before and not after:
+            # inside a layout div the column already constrains the image
+            sized = run[0] if in_div else _with_width(
+                run[0], by_file.get(names[0]), _IMG_LINE_RE.match(run[0]))
+            out.append(sized)                 # already its own block; may still need a width
+            n += sized != run[0]
+            continue
+        spaced = []
+        for k, ln in enumerate(run):
+            if k:
+                spaced.append('')
+            spaced.append(ln)
+        if before:                            # an image glued to the text above it
+            out.append('')
+        if ncol > 1:
+            out.append('::: {layout-ncol=%d}' % ncol)
+            out.extend(spaced)
+            out.append(':::')
+        elif len(run) == 1:
+            # a single image fills the whole column unless told otherwise — restore
+            # the width the source printed it at (a stacked GROUP keeps the column
+            # width for now; same stretch, but it is its own decision)
+            out.append(_with_width(run[0], by_file.get(names[0]), _IMG_LINE_RE.match(run[0])))
+        else:
+            out.extend(spaced)                # source stacked them: blocks are enough
+        if after:                             # …or to the text below it
+            out.append('')
+        n += 1
+    return '\n'.join(out), n
+
+
+# A list item: bullet or ordinal, at most 3 spaces of indent, content after the marker.
+# `*emphasis*` mid-paragraph can't match — the marker must be followed by a space.
+_LIST_ITEM_RE = re.compile(r'^\s{0,3}(?:[*+-]|\d+[.)])\s+\S')
+
+
+def _ensure_list_blanks(text):
+    """A list must be preceded by a blank line or Markdown folds it into the paragraph
+    above: Pandoc escapes the markers and the bullets render as literal `*` inside a
+    running sentence (seen throughout the "This category includes:" sections). Same
+    rule, and same repair, as _ensure_pipe_table_blanks above.
+
+    Headings, HTML, tables and block quotes close the preceding block on their own, so
+    only a plain paragraph line needs the blank. Indented lines are list continuations
+    or code, and YAML front matter is skipped — its `- ` entries are not Markdown.
+    Returns (new_text, n_fixed)."""
+    lines = text.split('\n')
+    out, n, fence = [], 0, False
+    start = 0
+    if lines and lines[0].strip() == '---':          # YAML front matter: copy verbatim
+        for i in range(1, len(lines)):
+            if lines[i].strip() in ('---', '...'):
+                start = i + 1
+                break
+    out.extend(lines[:start])
+    for ln in lines[start:]:
+        if ln.lstrip().startswith('```'):
+            fence = not fence
+        elif not fence and _LIST_ITEM_RE.match(ln) and out:
+            prev = out[-1]
+            if (prev.strip() and not _LIST_ITEM_RE.match(prev)
+                    and not prev.startswith(('    ', '\t'))
+                    and not prev.lstrip().startswith(('#', '<', '|', '>', ':::'))):
+                out.append('')
+                n += 1
+        out.append(ln)
+    return '\n'.join(out), n
+
+
 _PIPE_ROW_RE = re.compile(r'^\s*\|.*\|\s*$')
 _PIPE_SEP_RE = re.compile(r'^\s*\|[-: |]+\|\s*$')
 
@@ -821,6 +1365,117 @@ def _fence_unfenced_code(text):
     for s, e in sorted(blocks, reverse=True):
         lines[s:e] = ['```bash'] + lines[s:e] + ['```']
     return '\n'.join(lines), len(blocks)
+
+
+# Once a cell's background comes from the source, the theme's text colour is no
+# longer a safe default — it was chosen against white. So a cell that carries a fill
+# carries the source's exact text colour with it; a cell left white keeps the theme's.
+
+
+def _cell_text_colour(page, rect):
+    """Dominant text colour in a cell, or None when the cell holds no text."""
+    from collections import Counter
+    weight = Counter()
+    for block in page.get_text('dict', clip=rect).get('blocks', []):
+        for line in block.get('lines', []):
+            for span in line['spans']:
+                if span['text'].strip():
+                    weight[span['color']] += len(span['text'].strip())
+    if not weight:
+        return None
+    colour = weight.most_common(1)[0][0]
+    return '#%02X%02X%02X' % ((colour >> 16) & 255, (colour >> 8) & 255, colour & 255)
+
+
+# The theme's face is wider than the ones these sources are typeset in, so matching
+# the point size still reads looser than the original: "6.2.1 Beaches and dunes" is
+# 78.2pt wide in the source's Calibri at 8pt and 87.1pt in Lato at the same size.
+# Scaling the sampled size by that ratio matches the ORIGINAL'S OPTICAL WIDTH rather
+# than its nominal size (8.0 x 0.9 = 7.2pt renders 78.4pt wide). Set to 1.0 to keep
+# the source's literal point size instead.
+_TABLE_FONT_SCALE = 0.9
+_TABLE_FONT_MIN_PT = 5.0     # below this a table stops being readable at all
+
+
+def _table_font_size(page, rects):
+    """Dominant font size across a table's cells, or None.
+
+    The theme sets table text at a fixed 9pt; the source knows what this table was
+    actually typeset at (8pt for the PA21 nomenclature table), and honouring that is
+    what keeps a long table as compact as the original.
+    """
+    from collections import Counter
+    weight = Counter()
+    for rect in rects:
+        for block in page.get_text('dict', clip=rect).get('blocks', []):
+            for line in block.get('lines', []):
+                for span in line['spans']:
+                    if span['text'].strip():
+                        weight[round(span['size'], 1)] += len(span['text'].strip())
+    if not weight:
+        return None
+    sampled = weight.most_common(1)[0][0] * _TABLE_FONT_SCALE
+    # Typst takes fractional sizes, and rounding to half points overshot the target
+    # width by 2pt on the reference table — keep one decimal.
+    return max(_TABLE_FONT_MIN_PT, round(sampled, 1))
+
+
+def _grid_to_html(page, table):
+    """Render a source grid as an HTML table, spans derived from the cell geometry.
+
+    Markdown pipe tables cannot express merged cells and carry no <td> for the colour
+    pass to style, so a grid-read table would lose both. Cell text is clipped to each
+    cell's own rectangle; a position covered by a span comes back as None from
+    find_tables and is simply skipped.
+    """
+    import fitz
+    rects = [fitz.Rect(c) for row in table.rows for c in row.cells if c]
+    if not rects:
+        return None
+    # Colour comes from the cell's own rectangle, never from searching for its text:
+    # search_for is case-insensitive, so "URBAN" in the MAES column matched "1. Urban"
+    # in column 1 and the cell inherited that column's red.
+    fills = _page_fills(page, fitz)
+    xs = sorted({round(v, 1) for r in rects for v in (r.x0, r.x1)})
+    ys = sorted({round(v, 1) for r in rects for v in (r.y0, r.y1)})
+
+    def _span(lo, hi, edges):
+        """How many grid intervals this side of the cell covers."""
+        near = lambda v: min(range(len(edges)), key=lambda i: abs(edges[i] - v))
+        return max(1, near(hi) - near(lo))
+
+    size = _table_font_size(page, rects)
+    out = ['<table style="font-size:%gpt">' % size if size else '<table>']
+    for row in table.rows:
+        cells = []
+        for cell in row.cells:
+            if not cell:
+                continue                       # covered by a neighbour's span
+            r = fitz.Rect(cell)
+            text = ' '.join(page.get_text(clip=r).split())
+            text = (text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;'))
+            style = []
+            mid = fitz.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+            covering = [f for f in fills if f[0].contains(mid)]
+            if covering:
+                style.append('background-color:%s' % min(
+                    covering, key=lambda f: f[0].get_area())[1])
+                ink = _cell_text_colour(page, r)   # pin the ink to match the fill
+                if ink:
+                    style.append('color:%s' % ink)
+            attrs = ' style="%s"' % ';'.join(style) if style else ''
+            cs, rs = _span(r.x0, r.x1, xs), _span(r.y0, r.y1, ys)
+            if cs > 1:
+                attrs += ' colspan="%d"' % cs
+            if rs > 1:
+                attrs += ' rowspan="%d"' % rs
+            cells.append('    <td%s>%s</td>' % (attrs, text))
+        if cells:
+            out.append('  <tr>')
+            out.extend(cells)
+            out.append('  </tr>')
+    out.append('</table>')
+    return '\n'.join(out)
 
 
 def _grid_to_markdown(rows):
@@ -1886,13 +2541,33 @@ def _llm_convert_gaps(api_key, gaps, model=_REPAIR_MODEL, char_budget=12000):
     return out, total_cost
 
 
-def _build_units(source_pdf):
+def _figure_boxes(out_dir):
+    """{page: [bbox, …]} for the detected figures.
+
+    Text drawn inside a figure — map class codes stamped over a satellite image,
+    axis labels, legend keys — belongs to the picture, not the prose. text_coverage
+    already excludes these regions when it decides what is missing; the repair pass
+    must use the same exclusion or it re-injects as a stray line exactly the text
+    verify was right to ignore.
+    """
+    try:
+        det = json.loads((Path(out_dir) / 'detections.json').read_text(encoding='utf-8'))
+    except Exception:                       # noqa: BLE001 — repair must never abort
+        return {}
+    boxes = defaultdict(list)
+    for fig in det.get('figures', []):
+        if fig.get('bbox') and fig.get('page') is not None:
+            boxes[fig['page']].append(tuple(fig['bbox']))
+    return dict(boxes)
+
+
+def _build_units(source_pdf, exclude_boxes_by_page=None):
     """Ordered source prose units: [(page, raw_sentence, norm_tokens)] in reading
-    order, with running headers/footers and TOC leaders dropped."""
+    order, with running headers/footers, TOC leaders and figure-internal text dropped."""
     from .verify.textutil import normalize, pdf_lines, split_sentences, tokens
     from .verify.checks.text_coverage import _join_wrapped, _TOC_LEADER_RE
 
-    lines = pdf_lines(source_pdf, exclude_boxes_by_page={})
+    lines = pdf_lines(source_pdf, exclude_boxes_by_page=exclude_boxes_by_page or {})
     total_pages = (max((p for p, _ in lines), default=-1) + 1) or 1
 
     # digit-insensitive chrome signature: "Page | 9" and "Page | 15" collapse to one
@@ -2024,7 +2699,7 @@ def _postfix_missing_text(qmd_path, out_dir, api_key, text_check, model=_REPAIR_
     qmd_sh = shingles(tokens(qmd_to_plain(qmd_text)))
 
     try:
-        units = _build_units(source_pdf)
+        units = _build_units(source_pdf, _figure_boxes(out_dir))
     except Exception as e:                  # noqa: BLE001 — repair must never abort
         log.warning('Missing-text repair: could not read source: %s', e)
         return 0, 0, 0.0

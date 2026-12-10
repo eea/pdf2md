@@ -4,8 +4,11 @@ The converter intermittently drops a passage (LLM non-determinism). Postfix dete
 it and recovers the prose from the source PDF — these tests cover putting it back
 *in flow* rather than in an end-of-document appendix.
 """
+import json
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
@@ -142,6 +145,39 @@ def test_build_units_drops_numbered_running_footer(tmp_path):
     joined = " ".join(u[1] for u in units)
     assert "Page |" not in joined                          # numbered footer gone
     assert "processing chain" in joined                    # bodies kept
+
+
+def test_build_units_drops_figure_internal_text(tmp_path):
+    """Class codes stamped over a satellite image are part of the picture. Without the
+    exclusion the repair pass re-injects them as a stray line of digits (PA21: a line
+    reading "1110 1110 1110 2110 …" that appears nowhere in the source prose)."""
+    import fitz
+    from pdf2md.postfix import _build_units, _figure_boxes
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 100), "The delineation rules for urban fabric are described here.")
+    page.insert_text((200, 400), "1110")          # inside the figure
+    page.insert_text((260, 430), "2110")          # inside the figure
+    src = tmp_path / "d.pdf"
+    doc.save(str(src)); doc.close()
+    fig_box = {0: [(150.0, 350.0, 450.0, 500.0)]}
+
+    joined = " ".join(u[1] for u in _build_units(src))
+    assert "1110" in joined                       # today's behaviour: leaks in
+    joined = " ".join(u[1] for u in _build_units(src, fig_box))
+    assert "1110" not in joined and "2110" not in joined
+    assert "delineation rules" in joined          # body prose untouched
+
+
+def test_figure_boxes_reads_detections(tmp_path):
+    from pdf2md.postfix import _figure_boxes
+    (tmp_path / "detections.json").write_text(json.dumps({"figures": [
+        {"file": "a.png", "page": 3, "bbox": [1, 2, 3, 4]},
+        {"file": "b.png", "page": 3, "bbox": [5, 6, 7, 8]},
+        {"file": "c.png", "page": 9, "bbox": None},        # unmaterialised: skipped
+    ]}), encoding="utf-8")
+    assert _figure_boxes(tmp_path) == {3: [(1, 2, 3, 4), (5, 6, 7, 8)]}
+    assert _figure_boxes(tmp_path / "nope") == {}          # missing file is not fatal
 
 
 def test_locate_after_unique_anchor():
@@ -765,6 +801,460 @@ def test_ensure_pipe_table_blanks():
     # idempotent
     out2, n2 = _ensure_pipe_table_blanks(out)
     assert n2 == 0
+
+
+def _label_pdf(tmp_path):
+    """A page with a bold label, a bold-ish heading and a plain line ending in ':'."""
+    fitz = pytest.importorskip("fitz")
+    doc = fitz.open(); page = doc.new_page()
+    page.insert_text((60, 80), "Appearance:", fontname="hebo")      # bold
+    page.insert_text((60, 110), "Urban fabric appears in blue.")     # plain body
+    page.insert_text((60, 140), "Note the following:")               # plain, ends in ':'
+    out = tmp_path / "labels.pdf"
+    doc.save(str(out)); doc.close()
+    return out
+
+
+def test_restores_bold_on_labels_the_source_prints_bold(tmp_path):
+    """The source sets "Appearance:" in bold; the converter emits it as plain text, so
+    it reads as a stray sentence above the figures it introduces."""
+    from pdf2md.postfix import _restore_bold_labels
+    pdf = _label_pdf(tmp_path)
+    qmd = "Appearance:\n\n* Urban fabric appears in blue.\n"
+    out, n = _restore_bold_labels(qmd, pdf)
+    assert n == 1 and out.startswith("**Appearance:**")
+    assert _restore_bold_labels(out, pdf)[1] == 0            # idempotent
+
+
+def test_label_that_is_not_bold_in_the_source_is_left_alone(tmp_path):
+    """A line ending in ':' is not automatically a label — the source decides."""
+    from pdf2md.postfix import _restore_bold_labels
+    pdf = _label_pdf(tmp_path)
+    out, n = _restore_bold_labels("Note the following:\n\n* item\n", pdf)
+    assert n == 0 and out.startswith("Note the following:")
+
+
+def test_label_emitted_as_a_heading_becomes_bold_not_a_section(tmp_path):
+    """As a heading Quarto numbers it ("5.1 This category includes:"), so a label is
+    always emitted bold, never as a heading."""
+    from pdf2md.postfix import _restore_bold_labels
+    pdf = _label_pdf(tmp_path)
+    out, n = _restore_bold_labels("### Appearance:\n\nBody.\n", pdf)
+    assert n == 1 and "**Appearance:**" in out and "###" not in out
+
+
+def test_labels_inside_fences_are_untouched(tmp_path):
+    from pdf2md.postfix import _restore_bold_labels
+    pdf = _label_pdf(tmp_path)
+    qmd = "```{=typst}\nAppearance:\n```\n"
+    out, n = _restore_bold_labels(qmd, pdf)
+    assert n == 0 and out == qmd
+
+
+def test_no_source_pdf_is_not_fatal(tmp_path):
+    from pdf2md.postfix import _restore_bold_labels
+    qmd = "Appearance:\n"
+    assert _restore_bold_labels(qmd, tmp_path / "missing.pdf") == (qmd, 0)
+
+
+def test_ensure_heading_blanks():
+    """Pandoc's blank_before_header is on by default: a heading glued to the line
+    above is escaped and renders as literal "### Urban fabric" inside that paragraph
+    (116 of them in the PA21 guide)."""
+    from pdf2md.postfix import _ensure_heading_blanks
+    qmd = ("This category includes:\n### Urban fabric\nBody text.\n"
+           "### Transport infrastructure\nMore body.\n\n"
+           "Already spaced:\n\n## Fine heading\n")
+    out, n = _ensure_heading_blanks(qmd)
+    assert n == 2                                   # the already-spaced one is untouched
+    assert "This category includes:\n\n### Urban fabric" in out
+    assert "Body text.\n\n### Transport infrastructure" in out
+    assert out.count("## Fine heading") == 1        # already spaced, untouched
+    assert _ensure_heading_blanks(out)[1] == 0      # idempotent
+
+
+def test_ensure_blanks_before_an_opening_div():
+    """Without the blank line Pandoc leaves "::: {.tbl-caption} Table 3: List :::" as
+    literal text in the paragraph above, and the styling inside it escapes into the
+    rest of the document. A bare closing ::: sits inside the block and is left alone."""
+    from pdf2md.postfix import _ensure_heading_blanks
+    qmd = ("In order to clarify certain mapping delineations.\n"
+           "::: {.tbl-caption}\nTable 3: List of allowed comments\n:::\n")
+    out, n = _ensure_heading_blanks(qmd)
+    assert n == 1
+    assert "delineations.\n\n::: {.tbl-caption}" in out
+    assert "comments\n:::" in out                  # closing fence untouched
+    assert _ensure_heading_blanks(out)[1] == 0
+
+
+def test_ensure_heading_blanks_leaves_typst_directives_and_fences():
+    """"#set text(...)" is not a heading — the pattern needs whitespace after the
+    hashes — and fenced blocks are verbatim."""
+    from pdf2md.postfix import _ensure_heading_blanks
+    qmd = ("---\ntitle: x\n---\n"
+           "Caption:\n```{=typst}\n#set text(size: 9pt)\n#text(fill: red)[hi]\n```\n"
+           "Intro:\n```\n# not a heading in a fence\n```\n")
+    out, n = _ensure_heading_blanks(qmd)
+    assert n == 0 and out == qmd
+
+
+def test_ensure_list_blanks():
+    from pdf2md.postfix import _ensure_list_blanks
+    # a list glued to the paragraph above is folded into it by Pandoc and renders as
+    # literal `*` text (PA21 "This category includes:")
+    qmd = ("**This category includes:**\nVery dense Urban:\n"
+           "*   Built-up areas\n*   Buildings and roads\n\n"
+           "## Heading\n*   heading closes the block, no blank needed\n\n"
+           "Spaced already:\n\n*   untouched\n")
+    out, n = _ensure_list_blanks(qmd)
+    assert n == 1                                      # only the glued list
+    assert "Very dense Urban:\n\n*   Built-up areas" in out
+    assert "## Heading\n*   heading closes" in out    # heading untouched
+    assert out.count("*   untouched") == 1
+    out2, n2 = _ensure_list_blanks(out)
+    assert n2 == 0 and out2 == out                     # idempotent
+
+
+def test_ensure_list_blanks_skips_front_matter_and_fences():
+    from pdf2md.postfix import _ensure_list_blanks
+    # YAML `- ` entries are not Markdown lists; a fenced block is verbatim
+    qmd = ("---\nformat:\n  - pdf\n  - html\n---\n"
+           "Intro line:\n```\ncode:\n- not a list\n```\n")
+    out, n = _ensure_list_blanks(qmd)
+    assert n == 0 and out == qmd
+
+
+def test_ensure_list_blanks_leaves_list_continuations(tmp_path):
+    from pdf2md.postfix import _ensure_list_blanks
+    # an indented continuation line inside a list must not split the list
+    qmd = ("*   Industrial, commercial, public units\n"
+           "    $\\rightarrow$ class 1.1.2\n"
+           "*   Allotment gardens\n")
+    out, n = _ensure_list_blanks(qmd)
+    assert n == 0 and out == qmd
+
+
+def _colour_pdf(tmp_path):
+    """A one-page PDF with two filled cells and their text, like a nomenclature table."""
+    fitz = pytest.importorskip("fitz")
+    doc = fitz.open()
+    page = doc.new_page()
+    page.draw_rect(fitz.Rect(50, 50, 250, 90), color=None, fill=(1, 1, 0))      # #FFFF00
+    page.draw_rect(fitz.Rect(50, 90, 250, 130), color=None, fill=(0, 0.5, 0))   # #008000
+    page.insert_text((60, 75), "Managed grassland")
+    page.insert_text((60, 115), "Natural woodland")
+    out = tmp_path / "t.pdf"
+    doc.save(str(out)); doc.close()
+    return out
+
+
+def _two_page_table_pdf(tmp_path, same_page=False):
+    """A table printed across two pages, each repeating its header — or, when
+    same_page is set, two sibling tables sharing a header on ONE page."""
+    fitz = pytest.importorskip("fitz")
+    doc = fitz.open()
+    def _draw(page, y, first):
+        page.insert_text((60, y), "Level 1")
+        page.insert_text((160, y), "Level 2")
+        page.insert_text((60, y + 20),
+                         "1. Urban fabric areas" if first else "4. Grassland areas")
+        page.insert_text((160, y + 20),
+                         "1.1 industrial units" if first else "4.1 managed grassland")
+    if same_page:
+        page = doc.new_page(); _draw(page, 100, True); _draw(page, 300, False)
+    else:
+        _draw(doc.new_page(), 100, True); _draw(doc.new_page(), 100, False)
+    out = tmp_path / ("same.pdf" if same_page else "split.pdf")
+    doc.save(str(out)); doc.close()
+    return out
+
+
+_COLS = '<colgroup>\\n<col style="width: 50%">\\n<col style="width: 50%">\\n</colgroup>\\n'
+_T1 = ("```{=html}\n<table>\n" + _COLS + "  <tr><td>Level 1</td><td>Level 2</td></tr>\n"
+       "  <tr><td>1. Urban fabric areas</td><td>1.1 industrial units</td></tr>\n</table>\n```")
+_T2 = ("```{=html}\n<table>\n" + _COLS + "  <tr><td>Level 1</td><td>Level 2</td></tr>\n"
+       "  <tr><td>4. Grassland areas</td><td>4.1 managed grassland</td></tr>\n</table>\n```")
+
+
+def test_merges_a_table_split_across_two_source_pages(tmp_path):
+    """One source table printed per page with a repeated header becomes one slot per
+    page, so the document ends up with two tables where the source has one."""
+    from pdf2md.postfix import _merge_continued_tables
+    pdf = _two_page_table_pdf(tmp_path)
+    out, n = _merge_continued_tables(_T1 + "\n\n" + _T2 + "\n", pdf)
+    assert n == 1
+    assert out.count("<table>") == 1
+    assert "1. Urban fabric areas" in out and "4. Grassland areas" in out  # no rows lost
+    assert out.count("<td>Level 1</td>") == 1                # repeated header dropped
+    # neither <colgroup> survives: the first was measured on half the table and a
+    # second spliced mid-table makes the markup invalid (Pandoc then silently drops
+    # the whole table). run_postfix re-stamps one against the joined columns.
+    assert out.count("<colgroup>") == 0
+    assert _merge_continued_tables(out, pdf)[1] == 0         # idempotent
+
+
+def test_merges_tables_whose_tag_carries_attributes(tmp_path):
+    """The grid reader records the sampled font size on the opening tag; a merge
+    pattern that insisted on a bare "<table>" silently stopped matching and the split
+    table stayed split."""
+    from pdf2md.postfix import _merge_continued_tables
+    pdf = _two_page_table_pdf(tmp_path)
+    a = _T1.replace("<table>", '<table style="font-size:8pt">')
+    b = _T2.replace("<table>", '<table style="font-size:8pt">')
+    out, n = _merge_continued_tables(a + "\n\n" + b + "\n", pdf)
+    assert n == 1 and out.count("<table") == 1
+    assert 'font-size:8pt' in out                     # the size survives the join
+
+
+def test_merges_across_a_footnote_definition(tmp_path):
+    """The converter drops a footnote definition wherever its reference fell, which
+    is nondeterministic — one run put it between the two halves of the nomenclature
+    table and blocked the merge. It is carried past the join, not treated as content
+    that separates the halves."""
+    from pdf2md.postfix import _merge_continued_tables
+    pdf = _two_page_table_pdf(tmp_path)
+    note = "[^2]: https://example.org/MAESWorkingPaper2013.pdf"
+    out, n = _merge_continued_tables(_T1 + "\n\n" + note + "\n\n" + _T2 + "\n", pdf)
+    assert n == 1
+    assert out.count("<table>") == 1
+    assert note in out                                   # the footnote survives
+    assert out.index("</table>") < out.index(note)       # …below the joined table
+
+
+def test_prose_between_halves_still_blocks_the_merge(tmp_path):
+    from pdf2md.postfix import _merge_continued_tables
+    pdf = _two_page_table_pdf(tmp_path)
+    out, n = _merge_continued_tables(
+        _T1 + "\n\nA sentence of real prose.\n\n" + _T2 + "\n", pdf)
+    assert n == 0 and out.count("<table>") == 2
+
+
+def test_sibling_tables_on_one_page_are_not_merged(tmp_path):
+    """Same header, adjacent in the document, but printed side by side on ONE page:
+    the page test is the only thing separating these from a continuation."""
+    from pdf2md.postfix import _merge_continued_tables
+    pdf = _two_page_table_pdf(tmp_path, same_page=True)
+    out, n = _merge_continued_tables(_T1 + "\n\n" + _T2 + "\n", pdf)
+    assert n == 0 and out.count("<table>") == 2
+
+
+def test_tables_separated_by_prose_are_not_merged(tmp_path):
+    from pdf2md.postfix import _merge_continued_tables
+    pdf = _two_page_table_pdf(tmp_path)
+    out, n = _merge_continued_tables(_T1 + "\n\nSome paragraph.\n\n" + _T2 + "\n", pdf)
+    assert n == 0 and out.count("<table>") == 2
+
+
+def test_colorize_tables_samples_cell_colours(tmp_path):
+    from pdf2md.postfix import _colorize_tables
+    pdf = _colour_pdf(tmp_path)
+    qmd = ("<table><tr><td>Managed grassland</td></tr>"
+           "<tr><td>Natural woodland</td></tr></table>")
+    out, n = _colorize_tables(qmd, pdf)
+    assert n == 2
+    assert '<td style="background-color:#FFFF00">Managed grassland</td>' in out
+    assert '<td style="background-color:#008000">Natural woodland</td>' in out
+    # idempotent: a second pass reports nothing and changes nothing
+    again, n2 = _colorize_tables(out, pdf)
+    assert n2 == 0 and again == out
+
+
+def test_colorize_tables_merges_and_respects_existing_style(tmp_path):
+    from pdf2md.postfix import _colorize_tables
+    pdf = _colour_pdf(tmp_path)
+    qmd = ('<table><tr><td style="text-align:center">Managed grassland</td></tr>'
+           '<tr><td style="background-color:#123456">Natural woodland</td></tr></table>')
+    out, n = _colorize_tables(qmd, pdf)
+    assert n == 1                                        # only the uncoloured one
+    assert 'style="text-align:center; background-color:#FFFF00"' in out
+    assert 'background-color:#123456' in out             # model's own colour kept
+
+def test_table_font_size_is_sampled_from_the_source(tmp_path):
+    """The theme pins table text at 9pt; the source typeset this table at 8pt. The
+    emitted size is that sampled size scaled to match the source's optical width —
+    the theme's face runs wider, so equal point sizes do not occupy equal space."""
+    fitz = pytest.importorskip("fitz")
+    from pdf2md.postfix import _table_font_size
+    doc = fitz.open(); page = doc.new_page()
+    page.insert_text((60, 75), "a cell set in eight point", fontsize=8)
+    page.insert_text((60, 95), "another eight point cell", fontsize=8)
+    page.insert_text((60, 115), "one twelve", fontsize=12)
+    pdf = tmp_path / "sizes.pdf"
+    doc.save(str(pdf)); doc.close()
+    page = fitz.open(str(pdf))[0]
+    rects = [fitz.Rect(50, 60, 300, 125)]
+    from pdf2md.postfix import _TABLE_FONT_SCALE
+    # the dominant size, scaled to match the source's optical width (see the constant)
+    assert _table_font_size(page, rects) == round(8.0 * _TABLE_FONT_SCALE, 1)
+    assert _table_font_size(page, [fitz.Rect(400, 400, 500, 450)]) is None
+
+
+def test_font_size_attribute_becomes_a_scoped_typst_rule():
+    """Quarto's Typst writer drops CSS font-size and the theme pins cells at 9pt, so
+    the size has to arrive as a `show table.cell` rule, restored afterwards."""
+    from pdf2md.postfix import _apply_table_font_size
+    qmd = '```{=html}\n<table style="font-size:8pt">\n  <tr><td>x</td></tr>\n</table>\n```'
+    out, n = _apply_table_font_size(qmd)
+    assert n == 1
+    assert "#show table.cell: set text(size: 8pt)" in out
+    assert "#show table.cell: set text(size: 9pt)" in out   # theme size restored
+    assert "<table>" in out and "font-size" not in out      # attribute consumed
+    assert _apply_table_font_size(out)[1] == 0              # idempotent
+
+
+def test_table_without_a_sampled_size_is_untouched():
+    from pdf2md.postfix import _apply_table_font_size
+    qmd = '```{=html}\n<table>\n  <tr><td>x</td></tr>\n</table>\n```'
+    assert _apply_table_font_size(qmd) == (qmd, 0)
+
+
+def test_grid_cells_carry_the_source_text_colour(tmp_path):
+    """A cell on a dark fill is set in white in the source. Once a cell's background
+    comes from the source the theme's text colour is no longer a safe default (it was
+    chosen against white), so a filled cell pins the source's exact ink; an unfilled
+    cell emits none and keeps the theme's."""
+    fitz = pytest.importorskip("fitz")
+    from pdf2md.postfix import _cell_text_colour
+    doc = fitz.open(); page = doc.new_page()
+    page.draw_rect(fitz.Rect(50, 50, 250, 90), color=None, fill=(0.75, 0, 0))
+    page.insert_text((60, 75), "White on dark red", color=(1, 1, 1))
+    page.insert_text((60, 130), "Black on white")
+    pdf = tmp_path / "ink.pdf"
+    doc.save(str(pdf)); doc.close()
+    page = fitz.open(str(pdf))[0]
+    assert _cell_text_colour(page, fitz.Rect(50, 50, 250, 90)) == "#FFFFFF"
+    assert _cell_text_colour(page, fitz.Rect(50, 110, 250, 145)) == "#000000"
+    assert _cell_text_colour(page, fitz.Rect(400, 400, 500, 450)) is None  # empty cell
+
+
+def test_colorize_tables_declines_when_the_text_is_ambiguous(tmp_path):
+    """page.search_for is CASE-INSENSITIVE: the white "URBAN" cell in the last column
+    matched "1. Urban" in the first and was painted that column's red. More than one
+    hit means the cell cannot be located, so no colour is applied."""
+    fitz = pytest.importorskip("fitz")
+    from pdf2md.postfix import _colorize_tables
+    doc = fitz.open(); page = doc.new_page()
+    page.draw_rect(fitz.Rect(50, 50, 200, 90), color=None, fill=(1, 0.25, 0.25))
+    page.insert_text((60, 75), "1. Urban")          # coloured cell, first column
+    page.insert_text((300, 75), "URBAN")            # white cell, last column
+    pdf = tmp_path / "amb.pdf"
+    doc.save(str(pdf)); doc.close()
+    qmd = "<table><tr><td>1. Urban</td><td>URBAN</td></tr></table>"
+    out, _n = _colorize_tables(qmd, pdf)
+    assert "<td>URBAN</td>" in out               # stays white, not the neighbour's red
+    assert "#FF4040" not in out.split("URBAN")[0].split("<td>1. Urban")[-1]
+
+
+def test_colorize_tables_leaves_unmatched_cells_alone(tmp_path):
+    from pdf2md.postfix import _colorize_tables
+    pdf = _colour_pdf(tmp_path)
+    qmd = "<table><tr><td>Managed grassland</td><td>Not in the PDF at all</td></tr></table>"
+    out, n = _colorize_tables(qmd, pdf)
+    assert n == 1 and "<td>Not in the PDF at all</td>" in out
+
+
+def test_colorize_tables_noop_without_tables_or_pdf(tmp_path):
+    from pdf2md.postfix import _colorize_tables
+    assert _colorize_tables("no tables here", tmp_path / "missing.pdf") == ("no tables here", 0)
+    assert _colorize_tables("<table><tr><td>x</td></tr></table>",
+                            tmp_path / "missing.pdf") == ("<table><tr><td>x</td></tr></table>", 0)
+
+
+def test_group_image_rows_builds_grid_from_source_geometry():
+    from pdf2md.postfix import _group_image_rows
+    # four photos, two per row in the source -> layout-ncol=2, captions preserved
+    figs = [{"file": "a.jpeg", "page": 18, "bbox": [100, 100, 300, 300]},
+            {"file": "b.jpeg", "page": 18, "bbox": [400, 110, 600, 310]},
+            {"file": "c.jpeg", "page": 18, "bbox": [100, 400, 300, 600]},
+            {"file": "d.jpeg", "page": 18, "bbox": [400, 410, 600, 610]}]
+    qmd = ("Text above.\n"
+           "![Cap A](media/a.jpeg)\n![Cap B](media/b.jpeg)\n"
+           "![Cap C](media/c.jpeg)\n![Cap D](media/d.jpeg)\n")
+    out, n = _group_image_rows(qmd, figs)
+    assert n == 1
+    assert "::: {layout-ncol=2}" in out and out.rstrip().endswith(":::")
+    # each image is its own block now, so Pandoc keeps the alt text as a caption
+    assert "![Cap A](media/a.jpeg)\n\n![Cap B](media/b.jpeg)" in out
+
+
+def test_lone_image_keeps_its_source_width():
+    """With no width attribute Typst stretches the image to the text column: a photo
+    printed 210pt wide rendered at 441pt, 2.1x too big and at 44 dpi instead of 92."""
+    from pdf2md.postfix import _group_image_rows
+    figs = [{"file": "a.jpeg", "page": 68, "bbox": [196.0, 342.5, 405.8, 502.0]}]  # 210pt
+    out, n = _group_image_rows("Text.\n![Vineyard](m/a.jpeg)\nMore text.\n", figs)
+    assert n == 1 and "![Vineyard](m/a.jpeg){width=210pt}" in out
+    again, n2 = _group_image_rows(out, figs)          # attrs present -> left alone
+    assert n2 == 0 and again == out
+
+
+def test_full_width_image_gets_no_explicit_width():
+    from pdf2md.postfix import _group_image_rows
+    figs = [{"file": "b.jpeg", "page": 1, "bbox": [60.0, 100.0, 560.0, 400.0]}]    # 500pt
+    out, _ = _group_image_rows("Text.\n![Wide](m/b.jpeg)\nMore.\n", figs)
+    assert "![Wide](m/b.jpeg)" in out and "width=" not in out
+
+
+def test_grid_images_are_not_given_widths():
+    """Inside a layout div the column already constrains the image, and a width would
+    fight Quarto's own proportioning."""
+    from pdf2md.postfix import _group_image_rows
+    figs = [{"file": "a.jpeg", "page": 1, "bbox": [50, 100, 250, 300]},
+            {"file": "b.jpeg", "page": 1, "bbox": [300, 100, 500, 300]}]
+    out, _ = _group_image_rows("![A](m/a.jpeg)\n![B](m/b.jpeg)\n", figs)
+    assert "layout-ncol=2" in out and "width=" not in out
+
+
+def test_image_with_existing_attrs_is_left_alone():
+    from pdf2md.postfix import _group_image_rows
+    figs = [{"file": "a.jpeg", "page": 1, "bbox": [0, 0, 100, 100]}]
+    out, _ = _group_image_rows('Text.\n![A](m/a.jpeg){width=80%}\nMore.\n', figs)
+    assert "{width=80%}" in out and "pt}" not in out
+
+
+def test_group_image_rows_stacks_when_source_stacked():
+    from pdf2md.postfix import _group_image_rows
+    figs = [{"file": "a.jpeg", "page": 3, "bbox": [100, 100, 300, 200]},
+            {"file": "b.jpeg", "page": 3, "bbox": [100, 300, 300, 400]}]
+    qmd = "![Cap A](m/a.jpeg)\n![Cap B](m/b.jpeg)\n"
+    out, n = _group_image_rows(qmd, figs)
+    assert n == 1 and "layout-ncol" not in out        # one per row in the source
+    assert "![Cap A](m/a.jpeg)\n\n![Cap B](m/b.jpeg)" in out
+
+
+def test_group_image_rows_unglues_a_lone_image_from_surrounding_text():
+    from pdf2md.postfix import _group_image_rows
+    # an image glued to the line below is inline too -> caption dropped
+    qmd = "![Schematic view of a lagoon.](m/a.jpeg)\nLagoon\nSand bank\n"
+    out, n = _group_image_rows(qmd, [])
+    assert n == 1
+    assert "![Schematic view of a lagoon.](m/a.jpeg)\n\nLagoon" in out
+    again, n2 = _group_image_rows(out, [])
+    assert n2 == 0 and again == out
+
+
+def test_group_image_rows_sizes_lone_images_and_is_idempotent():
+    """A lone image already in its own block still needs its source width — without it
+    Typst stretches it to the full column (see test_lone_image_keeps_its_source_width).
+    Everything else about the block is left as it is."""
+    from pdf2md.postfix import _group_image_rows
+    figs = [{"file": "a.jpeg", "page": 1, "bbox": [0, 0, 10, 10]},
+            {"file": "b.jpeg", "page": 1, "bbox": [20, 0, 30, 10]}]
+    lone = "Para.\n\n![Only one](m/a.jpeg)\n\nMore text.\n"
+    out, n = _group_image_rows(lone, figs)
+    assert n == 1 and out == lone.replace("(m/a.jpeg)", "(m/a.jpeg){width=10pt}")
+    settled, n_again = _group_image_rows(out, figs)
+    assert n_again == 0 and settled == out
+    grid, _ = _group_image_rows("![A](m/a.jpeg)\n![B](m/b.jpeg)\n", figs)
+    again, n2 = _group_image_rows(grid, figs)
+    assert n2 == 0 and again == grid
+
+
+def test_group_image_rows_without_detections_defaults_to_stacking():
+    from pdf2md.postfix import _group_image_rows
+    qmd = "![A](m/a.jpeg)\n![B](m/b.jpeg)\n"
+    out, n = _group_image_rows(qmd, [])
+    assert n == 1 and "layout-ncol" not in out and "![A](m/a.jpeg)\n\n![B](m/b.jpeg)" in out
 
 
 def test_run_postfix_accepts_repair_model_kwarg(tmp_path):

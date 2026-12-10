@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pdf2md"
-version = "0.2.1"
+dynamic = ["version"]
 description = "Convert PDF to Markdown/Quarto .md/.qmd (detect, transcribe, render, verify)"
 readme = "README.md"
 authors = [
@@ -23,8 +23,14 @@ dependencies = [
     "rich>=13.7"
 ]
 
+[project.urls]
+Homepage = "https://github.com/eea/pdf2md"
+
 [project.scripts]
 pdf2md = "pdf2md.app_cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "pdf2md.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]

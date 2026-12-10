@@ -14,6 +14,47 @@ from pdf2md.tablefix.transforms import (  # noqa: E402
 
 # ── Grid normalization: html_table_consistency ────────────────────────────────
 
+def test_column_is_wide_enough_for_its_longest_word():
+    """The weight is a RELATIVE share, so with several columns a long word can be
+    allotted less width than it needs and spill over the cell border ("MARINE INLETS
+    AND TRANSITIONAL WATERS" in the PA21 nomenclature table). The floor is enforced in
+    points, not as a share."""
+    from pdf2md.tablefix.transforms import (_colgroup_for, _CELL_CHAR_PT,
+                                            _CELL_PAD_CHARS, _TEXT_WIDTH_PT)
+    # four wordy columns plus one holding a single 12-character word
+    col_tok = {0: 14, 1: 14, 2: 14, 3: 14, 4: 12}
+    col_len = {0: 90, 1: 90, 2: 90, 3: 90, 4: 37}
+    cg = _colgroup_for(5, col_len, col_tok)
+    widths = [float(part.split("%")[0]) for part in cg.split("width: ")[1:]]
+    assert len(widths) == 5 and abs(sum(widths) - 100.0) < 0.5
+    needed_pt = (col_tok[4] + _CELL_PAD_CHARS) * _CELL_CHAR_PT
+    assert widths[4] * _TEXT_WIDTH_PT / 100.0 >= needed_pt - 0.5   # fits its longest word
+
+
+def test_analyzer_tracks_rowspan_for_column_widths():
+    """A cell spanning many rows occupies its columns below; ignoring that files every
+    later row's text under the wrong column and starves the real one (PA21 Table 2:
+    the MAES column was sized from its header alone and 'WOODLAND' printed past the
+    table's right edge)."""
+    from pdf2md.tablefix.transforms import _analyze_html_table, _colgroup_for
+    tbl = ('<table>'
+           '<tr><td rowspan="3">L1</td><td>1.1 first level two label</td>'
+           '<td rowspan="3">MAES</td></tr>'
+           '<tr><td>1.2 second level two label</td></tr>'
+           '<tr><td>1.3 third level two label</td></tr>'
+           '<tr><td>L1b</td><td>2.1 label</td><td>WOODLAND AND FOREST</td></tr>'
+           '</table>')
+    info = _analyze_html_table(tbl)
+    assert info["ncols"] == 3
+    # long words must be measured against the column they really occupy
+    assert info["col_tok"][2] == len("WOODLAND")
+    assert info["col_len"][2] == len("WOODLAND AND FOREST")
+    assert info["col_tok"][0] == len("L1b")
+    colgroup = _colgroup_for(3, info["col_len"], info["col_tok"])
+    widths = [float(part.split("%")[0]) for part in colgroup.split("width: ")[1:]]
+    assert widths[2] > widths[0]        # MAES column wider than the narrow level-1 one
+
+
 class TestHtmlTableConsistency:
     def test_header_wider_than_data_flagged(self):
         # Table-10 v1 pattern: header colspan 25, data rows 16
@@ -112,7 +153,7 @@ def _wide_html(ncols, wlen):
 
 class TestRedistributeStackedCaptions:
     def _div(self, cap):
-        return ("::: {.tbl-caption}\n```{=typst}\n#set text(size: 9pt, fill: rgb(\"#3E6893\"))\n```\n"
+        return ("::: {.tbl-caption}\n```{=typst}\n#text(size: 9pt, fill: rgb(\"#3E6893\"))["
                 f"{cap}\n:::")
 
     def test_two_stacked_divs_over_two_tables_redistributed(self):
@@ -257,7 +298,9 @@ class TestPipeCaptionsToDivs:
         assert lines[0] == "::: {.tbl-caption}"        # div now leads, above the table
         assert "Table 2: Caption" in out
         assert ": Table 2: Caption" not in out          # the pipe-caption line is gone
-        assert "#set text" in out                       # embedded raw-typst styling
+        # styling is scoped to the caption: a bare "#set text" would recolour
+        # every page that follows it
+        assert "#text(size: 9pt, fill:" in out and "#set text" not in out
         # the table still follows the div
         assert any(ln.startswith("| A") for ln in lines)
 
@@ -467,7 +510,8 @@ class TestPromoteBareCaptions:
         assert n == 1
         assert out.index(self.DIV0) < out.index("| A | B |")
         assert out.count("Table 1: foo") == 1
-        assert "#set text(size: 9pt" in out
+        # scoped to the caption: a bare "#set text" recolours every following page
+        assert "#text(size: 9pt, fill:" in out and "#set text" not in out
 
     def test_table_caption_above_table_image(self):
         qmd = 'Table 2: classes\n\n![](media/Table2.png){width="3.59in"}\n'

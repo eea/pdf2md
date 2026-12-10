@@ -164,6 +164,8 @@ def adopt_unstamped_figures(body: str, figures: list, source_pdf: Path,
         return 0
     import hashlib
 
+    from .regions import extract_region
+
     page_of_known = {f["fig_id"]: f.get("page") for f in figures
                      if f.get("fig_id") and f.get("page") is not None}
     doc = fitz.open(str(source_pdf))
@@ -232,11 +234,12 @@ def adopt_unstamped_figures(body: str, figures: list, source_pdf: Path,
                 candidates.append(r)
             candidates.sort(key=lambda r: (round(r.y0), r.x0))
             for fid, rect in zip(fids, candidates):
-                mat = fitz.Matrix(_ADOPT_DPI / 72, _ADOPT_DPI / 72)
-                png = page.get_pixmap(matrix=mat, clip=rect).tobytes("png")
-                name = f"img-{hashlib.md5(png).hexdigest()}.png"
+                # same rule as the figure pipeline: copy the stored stream when the
+                # rect IS one image, else render (vector swatches always render)
+                data, ext, _how = extract_region(doc, page, tuple(rect), _ADOPT_DPI)
+                name = f"img-{hashlib.md5(data).hexdigest()}.{ext}"
                 media_dir.mkdir(parents=True, exist_ok=True)
-                (media_dir / name).write_bytes(png)
+                (media_dir / name).write_bytes(data)
                 figures.append({"fig_id": fid, "file": name, "page": pno,
                                 "bbox": list(rect), "rtype": "figure",
                                 "origin": "adopted-from-model"})
@@ -379,12 +382,17 @@ def build_tbl_caption(caption_text: str) -> str:
     caption_text = _CAPTION_ATTR_RE.sub("", caption_text).strip()
     if not caption_text:
         return ""
+    # #set applies to the end of the ENCLOSING SCOPE, and a Quarto div does not open
+    # one — a bare "#set text(fill: …)" here therefore recolours every page after the
+    # first table caption. Scope it to the caption by passing the text as content.
+    escaped = caption_text
+    for ch in ('\\', '#', '[', ']', '*', '_', '$', '@', '<', '>', '`'):
+        escaped = escaped.replace(ch, '\\' + ch)
     return (
         "::: {.tbl-caption}\n"
         "```{=typst}\n"
-        f'#set text(size: 9pt, fill: rgb("{_TBL_CAPTION_FILL}"))\n'
+        f'#text(size: 9pt, fill: rgb("{_TBL_CAPTION_FILL}"))[{escaped}]\n'
         "```\n"
-        f"{caption_text}\n"
         ":::"
     )
 
@@ -467,12 +475,55 @@ _EMPTY_TR_RE = re.compile(
 )
 
 
+# Cells whose rowspan reaches over a dropped row must shrink with it. Dropping the
+# row alone leaves every such span one row too long, so the NEXT row lands in a
+# fully-covered position: Pandoc silently discards all of its cells (data loss) and
+# still emits the bare comma the drop was meant to prevent.
+_TABLE_RE = re.compile(r"<table\b.*?</table\s*>", re.DOTALL | re.IGNORECASE)
+_TR_RE = re.compile(r"<tr\b[^>]*>(.*?)</tr\s*>", re.DOTALL | re.IGNORECASE)
+_CELL_OPEN_RE = re.compile(r"<t[dh]\b([^>]*)>", re.IGNORECASE)
+_ROWSPAN_ATTR_RE = re.compile(r'rowspan\s*=\s*["\']?(\d+)', re.IGNORECASE)
+
+
+def _shrink_spans_over_empty_rows(qmd_text: str) -> str:
+    """Decrement every rowspan that covers a cell-less row, per table."""
+    def _fix(table_m):
+        html = table_m.group(0)
+        rows = list(_TR_RE.finditer(html))
+        empty_rows, spans = [], []
+        for ri, row in enumerate(rows):
+            opens = list(_CELL_OPEN_RE.finditer(row.group(1)))
+            if not opens:
+                empty_rows.append(ri)
+                continue
+            for cell in opens:
+                rs = _ROWSPAN_ATTR_RE.search(cell.group(1))
+                if not rs:
+                    continue
+                base = row.start(1) + cell.start(1)
+                spans.append({"row": ri, "n": int(rs.group(1)),
+                              "at": (base + rs.start(1), base + rs.end(1))})
+        if not empty_rows or not spans:
+            return html
+        for er in empty_rows:
+            for sp in spans:
+                if sp["row"] < er <= sp["row"] + sp["n"] - 1:
+                    sp["n"] -= 1
+        for sp in sorted(spans, key=lambda s: s["at"], reverse=True):
+            start, end = sp["at"]
+            html = html[:start] + str(max(1, sp["n"])) + html[end:]
+        return html
+
+    return _TABLE_RE.sub(_fix, qmd_text)
+
+
 def drop_empty_table_rows(qmd_text: str) -> tuple:
-    """Remove cell-less ``<tr>`` rows (whitespace/comments only) from HTML tables.
+    """Remove cell-less ``<tr>`` rows (whitespace/comments only) from HTML tables,
+    shrinking the rowspans that reached over them so the grid stays consistent.
 
     Returns (clean_text, count). Idempotent.
     """
-    out, n = _EMPTY_TR_RE.subn("", qmd_text)
+    out, n = _EMPTY_TR_RE.subn("", _shrink_spans_over_empty_rows(qmd_text))
     return out, n
 
 

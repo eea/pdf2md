@@ -24,6 +24,29 @@ _MARKER_RE = re.compile(r'<!--pdf2md-tblslot-(?:TBL_)?(\d+)[^>]*-->')
 _MARKER_LINE_RE = re.compile(r'<!--pdf2md-tblslot-[^>]*-->\n?')
 
 _FIDELITY_MIN = 0.6      # crop must hit this share of the slot's distinctive values
+# The printed grid is the authority when it can prove itself: read every cell by
+# clipping text to its rectangle, then check what share of the region's words landed
+# in a cell. Measured over 78 PDFs / 1365 grids the result is bimodal — 95.9% capture
+# every word, 1.8% (partially ruled tables, e.g. confusion matrices) capture ~60%,
+# nothing in between. So accept only a complete read and let the rest go to vision.
+_GRID_MIN_COV = 0.999
+# find_tables follows STROKED rules only. A table that divides its columns by colour
+# instead leaves two columns inside one detected cell, and the read then places both
+# columns' text in one cell — with every word still present, so coverage alone says
+# 1.000. Catch it by asking whether a fill boundary splits a cell into two parts that
+# BOTH hold text: an inset row background or a highlight never does, a missed column
+# rule always does. Measured over the corpus this is the difference between 75.1% of
+# slots accepted (unchecked, some misplaced) and 48.6% accepted and all sound.
+_FILL_SPAN_MIN = 0.8       # a divider runs (nearly) the full extent of the cell
+_FILL_EDGE_MIN_PT = 15.0   # ignore fills too small to be a column band
+# This document draws its rules as thin filled rectangles, and ERASES a rule where a
+# cell is merged vertically by painting that segment in the cell's own background
+# colour instead of black. find_tables treats any thin rect as a "simulated line", so
+# an erased rule still splits the merged cell ("6.2 Beaches, dunes, river banks" came
+# out as two cells). A rule is dark; a thin rect in some other colour is background.
+_RULE_THIN_PT = 2.0        # a rect this thin is a rule, not a shape
+_RULE_MAX_LEVEL = 0.5      # ...and a real rule is dark
+_FILL_INSET_PT = 3.0       # ignore an edge this close to the cell border
 _MIN_DISTINCT = 8        # fewer distinctive values = sliver, leave it inline
 _VISION_MIN_CHARS = 60   # a vision region with less clip text is noise
 
@@ -133,10 +156,117 @@ def fill_table_slots(text, slots, working_pdf, api_key):
     unique anchor is counted `lost` (Pass 3/4 repair remains as the net below).
     """
     import fitz
-    from .postfix import (_anchor_by_context, _crop_table_md, _grid_to_markdown,
-                          _qmd_word_offsets, _safe_boundary, _tbl_md_tokens)
+    from .postfix import (_anchor_by_context, _crop_table_md, _grid_to_html,
+                          _grid_to_markdown, _qmd_word_offsets, _safe_boundary,
+                          _tbl_md_tokens)
+    from .verify.textutil import tokens as _tok
 
-    report = {"filled": 0, "rescued": 0, "fallbacks": 0, "lost": 0, "cost": 0.0}
+    fill_cache = {}
+
+    def _page_fills(page):
+        if page.number not in fill_cache:
+            fill_cache[page.number] = [
+                fitz.Rect(d['rect']) for d in page.get_drawings()
+                if 'f' in d['type'] and d.get('fill')
+                and fitz.Rect(d['rect']).width >= 15 and fitz.Rect(d['rect']).height >= 8]
+        return fill_cache[page.number]
+
+    def _rule_paths(page):
+        """Drawings with the "erased" rules removed, so merged cells stay merged."""
+        keep = []
+        for drawing in page.get_drawings():
+            r = fitz.Rect(drawing['rect'])
+            thin = r.height <= _RULE_THIN_PT or r.width <= _RULE_THIN_PT
+            fill = drawing.get('fill')
+            if thin and 'f' in drawing['type'] and (
+                    fill is None or max(fill[:3]) > _RULE_MAX_LEVEL):
+                continue                    # a rule painted in the cell's own colour
+            keep.append(drawing)
+        return keep
+
+    def _fill_edges(page, rect):
+        """Vertical x-positions implied by the cell fills inside this region."""
+        xs = set()
+        for fill in _page_fills(page):
+            if fill.width < _FILL_EDGE_MIN_PT or (fill & rect).is_empty:
+                continue
+            for x in (fill.x0, fill.x1):
+                if rect.x0 + _FILL_INSET_PT < x < rect.x1 - _FILL_INSET_PT:
+                    xs.add(round(x, 1))
+        return sorted(xs)
+
+    def _wrongly_merged(page, cell, fills):
+        """True if a fill edge splits this cell COLUMN-WISE into two parts that both
+        hold text — the signature of a column rule drawn as colour.
+
+        Only the vertical direction is testable this way: a cell's text wraps onto
+        several lines, so any horizontal line through it has text above and below
+        whether or not a row rule was missed. Rows come from the stroked rules, which
+        lines_strict reads correctly (verified: 27 and 34 rows on the two tables that
+        prompted this). A table dividing its ROWS by colour alone would slip through;
+        distinguishing that from a line wrap needs the fill colours either side of the
+        edge to differ, which is the upgrade if such a table ever turns up."""
+        for fill in fills:
+            if (fill & cell).is_empty:
+                continue
+            if fill.height >= _FILL_SPAN_MIN * cell.height:
+                for x in (fill.x0, fill.x1):
+                    if cell.x0 + _FILL_INSET_PT < x < cell.x1 - _FILL_INSET_PT and \
+                            page.get_text(clip=fitz.Rect(cell.x0, cell.y0, x, cell.y1)).strip() and \
+                            page.get_text(clip=fitz.Rect(x, cell.y0, cell.x1, cell.y1)).strip():
+                        return True
+        return False
+
+    def _grid_read(pno, bbox):
+        """(markdown, coverage) for the printed grid over this region.
+
+        Returns (None, cov) when the grid cannot be trusted: either it misses text
+        (coverage) or a cell holds two columns that a colour boundary divides.
+        """
+        page = doc[pno]
+        rect = fitz.Rect(*bbox)
+        region = set(_tok(page.get_text(clip=rect)))
+        if not region:
+            return None, 0.0
+        # lines_strict follows the printed rules and gets the ROWS right, but it
+        # discards fill-only paths by design (pymupdf/table.py: "If only looking at
+        # lines, we ignore fill-only paths"), so a table that divides its columns by
+        # colour comes back with two columns inside one cell. The default "lines"
+        # strategy reads those fill edges but splits every wrapped line into its own
+        # row. Take the rows from lines_strict and hand it the column edges the fills
+        # imply — add_lines exists for exactly this.
+        add = [((x, rect.y0), (x, rect.y1)) for x in _fill_edges(page, rect)]
+        try:
+            found = page.find_tables(strategy='lines_strict', add_lines=add,
+                                     paths=_rule_paths(page)).tables
+        except Exception:                   # noqa: BLE001 — fall through to vision
+            return None, 0.0
+        for t in found:
+            box = fitz.Rect(t.bbox)
+            overlap = box & rect
+            if overlap.is_empty or overlap.get_area() < 0.5 * min(box.get_area(),
+                                                                 rect.get_area()):
+                continue
+            words, rects = set(), []
+            for row in t.rows:
+                for cell in row.cells:
+                    if cell:
+                        cr = fitz.Rect(cell)
+                        rects.append(cr)
+                        words |= set(_tok(page.get_text(clip=cr)))
+            cov = len(words & region) / len(region)
+            fills = _page_fills(page)
+            if any(_wrongly_merged(page, cr, fills) for cr in rects):
+                log.debug('grid declined on page %d: a colour boundary divides a cell', pno + 1)
+                return None, cov
+            # HTML, not a pipe table: merged cells survive and the colour pass has
+            # a <td> to style
+            html = _grid_to_html(page, t)
+            return (('```{=html}\n' + html + '\n```') if html else None), cov
+        return None, 0.0
+
+    report = {"filled": 0, "rescued": 0, "fallbacks": 0, "lost": 0, "cost": 0.0,
+              "from_grid": 0}
     if not slots:
         return _MARKER_LINE_RE.sub('', text), report
     by_num = {s["slot"]: s for s in slots}
@@ -144,6 +274,13 @@ def fill_table_slots(text, slots, working_pdf, api_key):
     doc = fitz.open(str(working_pdf))
     try:
         def _convert(s):
+            # the grid first: free, deterministic, and it cannot mangle a long table
+            # the way a token-limited generation does — but only when it proves it
+            # captured every word of the region
+            grid_md, cov = _grid_read(s["page"], tuple(s["bbox"]))
+            if grid_md and cov >= _GRID_MIN_COV:
+                report["from_grid"] += 1
+                return grid_md
             dist = set(s["dist"]) or {"_"}
             md, c = _crop_table_md(api_key, doc, s["page"], tuple(s["bbox"]),
                                    s["est_chars"])
@@ -193,6 +330,7 @@ def fill_table_slots(text, slots, working_pdf, api_key):
     if report["lost"]:
         log.warning("table slots: %d slot(s) had no marker and no anchor — left to "
                     "the repair passes", report["lost"])
-    log.info("table slots: %d filled, %d rescued, %d fallback grid(s), $%.4f",
-             report["filled"], report["rescued"], report["fallbacks"], report["cost"])
+    log.info("table slots: %d filled, %d rescued, %d from the printed grid, "
+             "%d fallback grid(s), $%.4f", report["filled"], report["rescued"],
+             report["from_grid"], report["fallbacks"], report["cost"])
     return text, report
