@@ -10,7 +10,7 @@ Run:  python3 tools/pdf2md/pdf2md.py FILE.pdf
 
 import logging
 
-__version__ = "0.2.1"
+__version__ = "0.4.0"
 
 # configure logging once on first import; modules use logging.getLogger(__name__)
 logging.basicConfig(
