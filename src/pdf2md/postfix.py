@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 log = logging.getLogger(__name__)
-from .llm_client import _post_with_retries
+from .llm_client import MINIMAL_REASONING, _post_with_retries
 
 _MIN_TABLE_PCT = 0.70
 _MIN_FRAGMENT_LEN = 8
@@ -1812,7 +1812,7 @@ def _crop_table_md(api_key, doc, pno, bbox, est_chars, system=None, user=None,
             system_instruction=system or _TBL_CROP_SYS,
             user_prompt=user or 'Transcribe the table in this cropped image.',
             image_data_uris=[uri], timeout=120, max_tokens=cap,
-            response_format=None, return_usage=True)
+            response_format=None, reasoning=MINIMAL_REASONING, return_usage=True)
     except RuntimeError as e:               # truncation / API failure → decline
         log.warning('table-crop p%d: %s', pno + 1, e)
         return None, 0.0
@@ -2514,7 +2514,7 @@ def _llm_convert_gaps(api_key, gaps, model=_REPAIR_MODEL, char_budget=12000):
             resp, usage = _post_with_retries(
                 api_key=api_key,
                 payload={'model': model, 'messages': [{'role': 'user', 'content': prompt}],
-                         'max_tokens': 8192},
+                         'max_tokens': 8192, 'reasoning': MINIMAL_REASONING},
                 label='repair-gaps', timeout=180,
             )
         except RuntimeError as e:

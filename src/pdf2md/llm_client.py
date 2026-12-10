@@ -460,6 +460,8 @@ def call_openrouter(
 # cover upfront (an uncapped detect call needs ~$0.65/page of headroom it won't
 # spend). Only the detector is capped; conversion keeps the full budget.
 DETECT_MAX_TOKENS=8192
+# 3.5-flash's mandatory reasoning eats small max_tokens caps; not for detection (boxes flip to y-first)
+MINIMAL_REASONING = {"effort": "minimal"}
 
 # ── Model output limits (OpenRouter caps) ──────────────────────────────────────
 # Conservative defaults; the model may support more, but we cap here for safety.
@@ -641,6 +643,7 @@ def call_vision(
     timeout: int = DEFAULT_TIMEOUT_S,
     max_tokens: int = DETECT_MAX_TOKENS,
     response_format: Optional[dict] = DETECT_RESPONSE_FORMAT,
+    reasoning: Optional[dict] = None,
     return_usage: bool = False,
 ):
     """POST page images (data URIs) to a multimodal model, return its text.
@@ -665,6 +668,8 @@ def call_vision(
     }
     if response_format is not None:
         payload["response_format"] = response_format
+    if reasoning is not None:
+        payload["reasoning"] = reasoning
     text, usage = _post_with_retries(
         api_key=api_key, payload=payload, label="figure-detection", timeout=timeout
     )
