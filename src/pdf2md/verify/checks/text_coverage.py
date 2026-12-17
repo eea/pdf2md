@@ -239,7 +239,7 @@ def _table_regions(pdf_path) -> dict:
     """
     regions = defaultdict(list)
     try:
-        import fitz
+        import pymupdf as fitz
     except ImportError:
         return regions
     try:

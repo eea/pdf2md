@@ -93,7 +93,7 @@ def convert_placeholdered(
     file_data = "data:application/pdf;base64," + b64
 
     try:
-        import fitz
+        import pymupdf as fitz
         total_pages = fitz.open(str(placeholders_pdf)).page_count
     except Exception:                       # noqa: BLE001 — page count is a hint, not required
         total_pages = 0

@@ -89,7 +89,7 @@ def build_table_slots(working_pdf, figure_regions, excluded_regions):
     would bury the figure's own placeholder (in-cell figures), and a focused
     crop of such a table would lose the image anyway.
     """
-    import fitz
+    import pymupdf as fitz
     from .postfix import _scan_source_tables
     from .verify.textutil import normalize, tokens
 
@@ -155,7 +155,7 @@ def fill_table_slots(text, slots, working_pdf, api_key):
     grid, so a marker never ships unfilled; a slot with neither marker nor a
     unique anchor is counted `lost` (Pass 3/4 repair remains as the net below).
     """
-    import fitz
+    import pymupdf as fitz
     from .postfix import (_anchor_by_context, _crop_table_md, _grid_to_html,
                           _grid_to_markdown, _qmd_word_offsets, _safe_boundary,
                           _tbl_md_tokens)

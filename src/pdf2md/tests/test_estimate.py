@@ -10,7 +10,7 @@ from pdf2md import estimate  # noqa: E402
 
 
 def _make_pdf(path: Path, pages: int = 1, text: str = ""):
-    import fitz
+    import pymupdf as fitz
     doc = fitz.open()
     for _ in range(pages):
         page = doc.new_page(width=595, height=842)

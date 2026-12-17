@@ -10,7 +10,7 @@ from pdf2md.verify import CheckResult  # noqa: E402
 
 
 def _make_pdf(path: Path):
-    import fitz
+    import pymupdf as fitz
     doc = fitz.open()
     doc.new_page(width=595, height=842)
     doc.save(str(path))

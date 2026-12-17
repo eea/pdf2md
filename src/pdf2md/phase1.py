@@ -85,7 +85,7 @@ def run_phase1(
         _peek_is_cover = False
         if do_cover:
             try:
-                import fitz as _fitz
+                import pymupdf as _fitz
                 _d = _fitz.open(str(pdf_path))
                 _peek_is_cover = looks_like_cover(_d[0])
                 _d.close()
@@ -107,7 +107,7 @@ def run_phase1(
     cover_cost = 0.0
     if do_cover:
         try:
-            import fitz
+            import pymupdf as fitz
             doc = fitz.open(str(working_pdf))
             cover_page = doc[0]
             is_cover = looks_like_cover(cover_page)
@@ -150,7 +150,7 @@ def run_phase1(
         if cover_exclude:
             doc_tmp = None
             try:
-                import fitz
+                import pymupdf as fitz
                 doc_tmp = fitz.open(str(working_pdf))
                 page_indices = [i for i in range(doc_tmp.page_count) if i not in cover_exclude]
                 doc_tmp.close()

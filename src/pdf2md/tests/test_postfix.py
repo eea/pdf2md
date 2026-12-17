@@ -97,7 +97,7 @@ def test_drop_already_present_skips_tiny_fragments():
 
 
 def test_postfix_headings_restores_missing_chapter(tmp_path):
-    import fitz
+    import pymupdf as fitz
     from pdf2md.postfix import _postfix_headings
     body_line = ("This chapter describes the water cover duration product in detail "
                  "for the pan-European area.")
@@ -119,7 +119,7 @@ def test_postfix_headings_restores_missing_chapter(tmp_path):
 
 
 def test_postfix_headings_skips_unanchorable(tmp_path):
-    import fitz
+    import pymupdf as fitz
     from pdf2md.postfix import _postfix_headings
     doc = fitz.open(); doc.new_page()
     doc.set_toc([[1, "Ghost chapter", 1]])
@@ -130,7 +130,7 @@ def test_postfix_headings_skips_unanchorable(tmp_path):
 
 
 def test_build_units_drops_numbered_running_footer(tmp_path):
-    import fitz
+    import pymupdf as fitz
     from pdf2md.postfix import _build_units
     doc = fitz.open()
     bodies = [f"Distinct paragraph number {w} about the processing chain for stage {w}."
@@ -151,7 +151,7 @@ def test_build_units_drops_figure_internal_text(tmp_path):
     """Class codes stamped over a satellite image are part of the picture. Without the
     exclusion the repair pass re-injects them as a stray line of digits (PA21: a line
     reading "1110 1110 1110 2110 …" that appears nowhere in the source prose)."""
-    import fitz
+    import pymupdf as fitz
     from pdf2md.postfix import _build_units, _figure_boxes
     doc = fitz.open()
     page = doc.new_page()
@@ -465,7 +465,7 @@ def test_despace_url():
 def test_recover_links_collapses_doubled_doi_in_body(tmp_path):
     """A doubled DOI the converter transcribed into the body is collapsed to a valid,
     matchable link — repaired in the OUTPUT, so verify then finds it on its own."""
-    import fitz
+    import pymupdf as fitz
     from pdf2md.postfix import _recover_links
     doc = fitz.open()
     page = doc.new_page()
@@ -487,7 +487,7 @@ def test_recover_links_collapses_doubled_doi_in_body(tmp_path):
 def test_recover_links_despaces_wrapped_url(tmp_path):
     """A URL broken by a line-wrap space is de-spaced in place, using the clean
     annotation URI as the search key (no boundary guessing)."""
-    import fitz
+    import pymupdf as fitz
     from pdf2md.postfix import _recover_links
     doc = fitz.open()
     page = doc.new_page()
@@ -508,7 +508,7 @@ def test_recover_links_despaces_wrapped_url(tmp_path):
 def test_recover_links_no_synthetic_section_for_uninlinable(tmp_path):
     """A link that can't be placed inline (anchor is a bare URL, not present in the body)
     is left to verify — we no longer append a synthetic '## Source links' section."""
-    import fitz
+    import pymupdf as fitz
     from pdf2md.postfix import _recover_links
     doc = fitz.open()
     page = doc.new_page()
@@ -526,7 +526,7 @@ def test_recover_links_no_synthetic_section_for_uninlinable(tmp_path):
 
 def test_recover_links_inlines_unambiguous_anchor(tmp_path):
     """Inline restoration still works: a real, once-occurring anchor gets its href."""
-    import fitz
+    import pymupdf as fitz
     from pdf2md.postfix import _recover_links
     doc = fitz.open()
     page = doc.new_page()

@@ -38,7 +38,7 @@ from collections import defaultdict
 from pathlib import Path
 
 try:
-    import fitz
+    import pymupdf as fitz
     _FITZ_AVAILABLE = True
 except ImportError:
     _FITZ_AVAILABLE = False

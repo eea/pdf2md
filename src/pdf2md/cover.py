@@ -122,7 +122,7 @@ def extract_cover_metadata(
     the converter's own frontmatter.
     """
     try:
-        import fitz
+        import pymupdf as fitz
     except ImportError:
         log.warning("cover: PyMuPDF not available — skipping cover extraction")
         return _EMPTY_COVER_FIELDS.copy(), 0.0
