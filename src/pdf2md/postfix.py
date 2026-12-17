@@ -362,7 +362,7 @@ def _recover_code_blocks(qmd_path, out_dir):
     .qmd as a fenced code block. No LLM calls. Returns the number of blocks inserted.
     """
     try:
-        import fitz  # PyMuPDF
+        import pymupdf as fitz  # PyMuPDF
     except ImportError:
         log.warning('code-block recovery skipped: PyMuPDF (fitz) not available')
         return 0
@@ -742,7 +742,7 @@ def _merge_continued_tables(text, body_pdf):
     if len(blocks) < 2:
         return text, 0
     try:
-        import fitz
+        import pymupdf as fitz
         doc = fitz.open(str(body_pdf))
     except Exception as exc:                    # noqa: BLE001 — merging is best-effort
         log.debug('table merge skipped (%s)', exc)
@@ -809,7 +809,7 @@ def _colorize_tables(text, body_pdf):
     if not _TABLE_BLOCK_RE.search(text or ''):
         return text, 0
     try:
-        import fitz
+        import pymupdf as fitz
         doc = fitz.open(str(body_pdf))
     except Exception as exc:                   # noqa: BLE001 — colours are best-effort
         log.debug('table colours skipped (%s)', exc)
@@ -862,7 +862,7 @@ _LABEL_LINE_RE = re.compile(r'^(?P<hashes>#{1,6}\s+)?(?P<text>[A-Z][^*#`|<>]{2,5
 def _source_bold_lines(body_pdf):
     """Normalised texts the source PDF sets entirely in bold."""
     try:
-        import fitz
+        import pymupdf as fitz
         doc = fitz.open(str(body_pdf))
     except Exception as exc:                    # noqa: BLE001 — emphasis is cosmetic
         log.debug('bold-label scan skipped (%s)', exc)
@@ -1428,7 +1428,7 @@ def _grid_to_html(page, table):
     cell's own rectangle; a position covered by a span comes back as None from
     find_tables and is simply skipped.
     """
-    import fitz
+    import pymupdf as fitz
     rects = [fitz.Rect(c) for row in table.rows for c in row.cells if c]
     if not rects:
         return None
@@ -1555,7 +1555,7 @@ def _recover_links(qmd_path, out_dir):
     (n_repaired, n_not_placed).
     """
     try:
-        import fitz
+        import pymupdf as fitz
     except ImportError:
         return 0, 0
     stem = qmd_path.stem
@@ -1682,7 +1682,7 @@ def _scan_source_tables(source_pdf):
     pno -> [(y, txt)] chrome-free substantial lines. Running headers/footers are
     excluded from context via a digit-insensitive repeats-across-pages signature —
     they were stripped from the .qmd, so an anchor containing them can never match."""
-    import fitz
+    import pymupdf as fitz
     from .verify.textutil import normalize, tokens as _tok
 
     def _chrome_sig(txt):
@@ -1799,7 +1799,7 @@ def _crop_table_md(api_key, doc, pno, bbox, est_chars, system=None, user=None,
     fails fast and cheap. `system`/`user` override the prompt (the structural pass
     passes a variant that may return prose)."""
     import base64
-    import fitz
+    import pymupdf as fitz
     from .llm_client import call_vision
     from .cost import usage_cost
 
@@ -1834,7 +1834,7 @@ def _repair_thin_tables(qmd_path, out_dir, api_key, model=_REPAIR_MODEL):
     replaced only if _crop_replace_ok holds. A vision-only region with no incumbent
     is inserted at its anchored position when the crop transcribes well. One retry
     per region (transcription is noisy). Returns (n_changed, llm_cost)."""
-    import fitz
+    import pymupdf as fitz
     from .verify.textutil import normalize
 
     stem = qmd_path.stem
@@ -2025,7 +2025,7 @@ def _repair_mangled_tables(qmd_path, out_dir, api_key, model=_REPAIR_MODEL):
     — a much lower empty-cell ratio, or it turns out to be prose — AND (b) loses no
     source distinctive value (coverage does not drop vs the mangled version). Worst
     case is keeping the original, so the pass can only improve. Returns (n, llm_cost)."""
-    import fitz
+    import pymupdf as fitz
     from .verify.textutil import normalize
 
     stem = qmd_path.stem
@@ -2119,7 +2119,7 @@ def _recover_missing_tables(qmd_path, out_dir, api_key=None, model=_REPAIR_MODEL
     still scored 77-85% on token-bag matching.
     """
     try:
-        import fitz
+        import pymupdf as fitz
     except ImportError:
         return 0, 0.0
     from .verify.checks.table_coverage import _qmd_grids, _tokens_of
@@ -2279,7 +2279,7 @@ def _postfix_headings(qmd_path, out_dir):
     the PDF bookmark outline gives (level, title, page); each missing heading is
     inserted right before the first line of its own section content that
     survived into the .qmd. No anchor found → skipped, never guessed."""
-    import fitz
+    import pymupdf as fitz
     from .verify.textutil import normalize
     from .verify.checks.heading_hierarchy import _fuzzy, _qmd_headings, _similar
 

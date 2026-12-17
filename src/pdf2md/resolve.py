@@ -159,7 +159,7 @@ def adopt_unstamped_figures(body: str, figures: list, source_pdf: Path,
         return 0
 
     try:
-        import fitz
+        import pymupdf as fitz
     except ImportError:
         return 0
     import hashlib

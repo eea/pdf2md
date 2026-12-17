@@ -15,7 +15,7 @@ from pdf2md import cost, detect  # noqa: E402
 
 
 def _make_pdf(path: Path, n_pages: int):
-    import fitz
+    import pymupdf as fitz
     doc = fitz.open()
     for _ in range(n_pages):
         doc.new_page(width=595, height=842)

@@ -269,7 +269,7 @@ class TestTableCoverage:
 
 class TestTextCoverage:
     def _pdf(self, tmp_path, sentences):
-        import fitz
+        import pymupdf as fitz
         doc = fitz.open()
         page = doc.new_page(width=595, height=842)
         y = 200
@@ -597,7 +597,7 @@ class TestProseCallout:
 class TestHeadingOccurrenceMatch:
     def test_repeated_titles_not_false_reordered(self, tmp_path):
         # a doc that repeats a section title (ATBD pattern) must not read as reordered
-        import fitz
+        import pymupdf as fitz
         from pdf2md.verify.checks.heading_hierarchy import HeadingHierarchyCheck
         from pdf2md.verify import VerifyContext
         doc = fitz.open()

@@ -28,7 +28,7 @@ def _slot(k, ctx=None, rows=None):
 
 
 def _fake_pdf(tmp_path):
-    import fitz
+    import pymupdf as fitz
     p = tmp_path / "w.pdf"
     d = fitz.open(); d.new_page(); d.save(str(p)); d.close()
     return p

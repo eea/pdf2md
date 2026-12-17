@@ -504,7 +504,7 @@ class TestIsChrome:
 
 def _valid_png_bytes(size: int = 96) -> bytes:
     """Return a valid PNG using PyMuPDF (default 96×96, above MIN_IMAGE_PX=64)."""
-    import fitz
+    import pymupdf as fitz
     pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, size, size))
     pix.set_rect(pix.irect, (200, 100, 50))
     return pix.tobytes("png")
@@ -515,7 +515,7 @@ def _valid_png_bytes(size: int = 96) -> bytes:
 class TestChromeStrip:
     def _make_pdf_with_repeated_image(self, tmp_path: Path, n_pages: int = 4) -> Path:
         """Create a PDF with a small PNG on every page at the top (chrome)."""
-        import fitz
+        import pymupdf as fitz
         doc = fitz.open()
         img_bytes = _valid_png_bytes()
         for _ in range(n_pages):
@@ -535,7 +535,7 @@ class TestChromeStrip:
         assert len(result["digests"]) == 1, "expected 1 chrome image"
 
     def test_strip_removes_chrome_from_copy(self, tmp_path):
-        import fitz
+        import pymupdf as fitz
         from pdf2md.chrome import strip_chrome
         pdf = self._make_pdf_with_repeated_image(tmp_path, n_pages=4)
         out = tmp_path / "stripped.pdf"
@@ -549,7 +549,7 @@ class TestChromeStrip:
         doc.close()
 
     def test_original_pdf_untouched(self, tmp_path):
-        import fitz
+        import pymupdf as fitz
         from pdf2md.chrome import strip_chrome
         pdf = self._make_pdf_with_repeated_image(tmp_path, n_pages=4)
         original_size = pdf.stat().st_size
@@ -563,7 +563,7 @@ class TestChromeStrip:
 
     def test_strip_no_chrome_writes_clean_copy(self, tmp_path):
         from pdf2md.chrome import strip_chrome
-        import fitz
+        import pymupdf as fitz
         # PDF with image on only 1 of 4 pages → not chrome, nothing to strip
         doc = fitz.open()
         img_bytes = _valid_png_bytes()
@@ -581,7 +581,7 @@ class TestChromeStrip:
 
     def test_refuses_to_overwrite_original(self, tmp_path):
         from pdf2md.chrome import strip_chrome
-        import fitz
+        import pymupdf as fitz
         doc = fitz.open()
         doc.new_page()
         pdf = tmp_path / "x.pdf"
@@ -593,7 +593,7 @@ class TestChromeStrip:
     def test_full_width_strip_clears_colocated_text(self, tmp_path):
         """A logo's full-width band should also remove text in the SAME row
         (e.g. an agency name beside the logo) but NOT a heading below it."""
-        import fitz
+        import pymupdf as fitz
         from pdf2md.chrome import strip_chrome
         img_bytes = _valid_png_bytes()
         doc = fitz.open()
@@ -616,7 +616,7 @@ class TestChromeStrip:
 
     def test_image_only_mode_keeps_colocated_text(self, tmp_path):
         """full_width_band=False redacts only the logo box, leaving sibling text."""
-        import fitz
+        import pymupdf as fitz
         from pdf2md.chrome import strip_chrome
         img_bytes = _valid_png_bytes()
         doc = fitz.open()
@@ -640,7 +640,7 @@ class TestChromeStrip:
 class TestPageFilter:
     def _make_pdf(self, tmp_path: Path, has_image: bool = False,
                   has_big_rect: bool = False, n_pages: int = 1) -> Path:
-        import fitz
+        import pymupdf as fitz
         doc = fitz.open()
         img_bytes = _valid_png_bytes()
         for _ in range(n_pages):
@@ -670,7 +670,7 @@ class TestPageFilter:
         assert result["reasons"][0] == "vector"
 
     def test_empty_page_is_skipped(self, tmp_path):
-        import fitz
+        import pymupdf as fitz
         from pdf2md.pagefilter import filter_pages
         doc = fitz.open()
         doc.new_page(width=595, height=842)
@@ -681,7 +681,7 @@ class TestPageFilter:
         assert 0 in result["skipped"]
 
     def test_thin_rule_does_not_trigger(self, tmp_path):
-        import fitz
+        import pymupdf as fitz
         from pdf2md.pagefilter import filter_pages
         doc = fitz.open()
         page = doc.new_page(width=595, height=842)
@@ -721,7 +721,7 @@ class TestPageFilter:
         assert len(result["skipped"]) >= 1, "expected at least 1 page skipped"
 
     def test_covered_fraction_geometry(self):
-        import fitz
+        import pymupdf as fitz
         from pdf2md.pagefilter import _covered_fraction
         rect = fitz.Rect(100, 100, 300, 300)                 # 200×200
         assert _covered_fraction(rect, [(100, 100, 300, 300)]) == 1.0   # fully inside a table
@@ -732,7 +732,7 @@ class TestPageFilter:
     def test_table_page_is_skipped_not_sent_to_llm(self, tmp_path):
         """A bordered data table must NOT be flagged as a figure candidate — its
         vector cluster is subtracted by find_tables (the cost-saving fix)."""
-        import fitz
+        import pymupdf as fitz
         from pdf2md.pagefilter import filter_pages
         doc = fitz.open()
         page = doc.new_page(width=595, height=842)
@@ -754,7 +754,7 @@ class TestPageFilter:
     def test_vector_figure_still_candidate_with_a_table_present(self, tmp_path):
         """A real vector figure that is NOT inside a table still fires the gate,
         even on a page that also has a table (recall preserved)."""
-        import fitz
+        import pymupdf as fitz
         from pdf2md.pagefilter import filter_pages
         doc = fitz.open()
         page = doc.new_page(width=595, height=842)
@@ -776,7 +776,7 @@ class TestPageFilter:
         assert 0 in result["candidates"] and result["reasons"][0] == "vector"
 
     def _table_page(self, page):
-        import fitz
+        import pymupdf as fitz
         x0, y0, cw, ch = 80, 120, 110, 60
         for r in range(5):
             page.draw_line(fitz.Point(x0, y0 + r * ch), fitz.Point(x0 + 4 * cw, y0 + r * ch))
@@ -790,7 +790,7 @@ class TestPageFilter:
         return x0, y0, cw, ch
 
     def test_raster_image_inside_table_is_candidate(self, tmp_path):
-        import fitz
+        import pymupdf as fitz
         from pdf2md.pagefilter import filter_pages
         doc = fitz.open()
         page = doc.new_page(width=595, height=842)
@@ -804,7 +804,7 @@ class TestPageFilter:
         assert 0 in result["candidates"] and result["reasons"][0] == "raster"
 
     def test_vector_figure_inside_table_is_candidate(self, tmp_path):
-        import fitz
+        import pymupdf as fitz
         from pdf2md.pagefilter import filter_pages
         doc = fitz.open()
         page = doc.new_page(width=595, height=842)
@@ -826,7 +826,7 @@ class TestPageFilter:
     def test_colored_table_not_mistaken_for_figure(self, tmp_path):
         """A heavily colored table (many fills, square corners → 0 curves) must
         still be skipped — fills must NOT be treated as figure content."""
-        import fitz
+        import pymupdf as fitz
         from pdf2md.pagefilter import filter_pages
         doc = fitz.open()
         page = doc.new_page(width=595, height=842)
@@ -847,7 +847,7 @@ class TestPageFilter:
 
 class TestRefineBbox:
     def test_grows_to_recover_clipped_panel(self):
-        import fitz
+        import pymupdf as fitz
         from pdf2md.regions import refine_bbox
         doc = fitz.open()
         page = doc.new_page(width=600, height=400)
@@ -859,7 +859,7 @@ class TestRefineBbox:
         assert refined[2] >= 380, f"expected grow to include right panel, got {refined}"
 
     def test_ignores_thin_rule(self):
-        import fitz
+        import pymupdf as fitz
         from pdf2md.regions import refine_bbox
         doc = fitz.open()
         page = doc.new_page(width=600, height=400)
@@ -930,7 +930,7 @@ class TestDetectionParsing:
 
 class TestBoxToRegion:
     def test_normalized_bbox_to_points(self):
-        import fitz
+        import pymupdf as fitz
         from pdf2md.detect import _box_to_region
         doc = fitz.open()
         page = doc.new_page(width=600, height=800)  # points
@@ -943,7 +943,7 @@ class TestBoxToRegion:
         assert reg.rtype == "figure" and reg.caption == "Fig 1"
 
     def test_bbox_axis_order_normalized(self):
-        import fitz
+        import pymupdf as fitz
         from pdf2md.detect import _box_to_region
         doc = fitz.open()
         page = doc.new_page(width=1000, height=1000)  # 1pt per normalized unit
@@ -1125,7 +1125,7 @@ class TestResolveFigTokens:
 class TestAdoptUnstampedFigures:
     def _pdf_with_images(self, path):
         """One page: some body text plus two small embedded rasters."""
-        import fitz
+        import pymupdf as fitz
         doc = fitz.open()
         page = doc.new_page(width=595, height=842)
         page.insert_text((72, 100), "Shrubland palette row with a colour swatch")
@@ -1156,7 +1156,7 @@ class TestAdoptUnstampedFigures:
 
     def test_no_candidate_leaves_token_for_marker_path(self, tmp_path):
         from pdf2md.resolve import adopt_unstamped_figures
-        import fitz
+        import pymupdf as fitz
         doc = fitz.open(); doc.new_page(); doc.save(str(tmp_path / "empty.pdf")); doc.close()
         figures = []
         n = adopt_unstamped_figures("![x](FIG_3)", figures, tmp_path / "empty.pdf",
@@ -1575,7 +1575,7 @@ class TestDropEmptyTableRows:
 
 class TestLooksLikeCover:
     def _make_pdf(self, tmp_path, lines, has_table=False):
-        import fitz
+        import pymupdf as fitz
         doc = fitz.open()
         page = doc.new_page(width=595, height=842)
         y = 100
@@ -1597,7 +1597,7 @@ class TestLooksLikeCover:
 
     def test_sparse_centered_title_is_cover(self, tmp_path):
         from pdf2md.cover import looks_like_cover
-        import fitz
+        import pymupdf as fitz
         p = self._make_pdf(tmp_path, ["", "Product User Manual", "", "Copernicus Land Monitoring Service", "", "v1.0"])
         doc = fitz.open(str(p))
         result = looks_like_cover(doc[0])
@@ -1606,7 +1606,7 @@ class TestLooksLikeCover:
 
     def test_dense_body_text_is_not_cover(self, tmp_path):
         from pdf2md.cover import looks_like_cover
-        import fitz
+        import pymupdf as fitz
         lines = [f"This is line {i} of body text for a real document." for i in range(35)]
         p = self._make_pdf(tmp_path, lines)
         doc = fitz.open(str(p))
@@ -1616,7 +1616,7 @@ class TestLooksLikeCover:
 
     def test_numbered_heading_is_not_cover(self, tmp_path):
         from pdf2md.cover import looks_like_cover
-        import fitz
+        import pymupdf as fitz
         lines = ["1 Introduction", "This section introduces the topic.", "More text."]
         p = self._make_pdf(tmp_path, lines)
         doc = fitz.open(str(p))
@@ -1692,7 +1692,7 @@ class TestInjectPlaceholders:
     def test_sub_caption_grazing_edge_is_preserved(self, tmp_path):
         """A line just below the figure box (mostly outside) survives whole; a line
         inside the box (figure-internal) is removed."""
-        import fitz
+        import pymupdf as fitz
         from pdf2md.regions import Region
         from pdf2md.placeholders import inject_placeholders
         doc = fitz.open()

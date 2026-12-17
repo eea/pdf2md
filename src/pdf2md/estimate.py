@@ -87,7 +87,7 @@ def _local_signals(pdf: Path) -> dict:
     for any signal that can't be computed."""
     import tempfile
 
-    import fitz
+    import pymupdf as fitz
 
     from .chrome import strip_chrome
     from .pagefilter import filter_pages
