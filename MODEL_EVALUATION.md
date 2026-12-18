@@ -29,6 +29,7 @@
 | anthropic/claude-fable-5.2 | 97.5% | 98.3% | - | €0.66 | - | 104s | pricey |
 | anthropic/claude-haiku-5.5 | 97.5% | 97.7% | 92.2% | €0.01 | €0.02 | 61s | cheap |
 | anthropic/claude-mythos-5.2 | - | - | - | - | - | 7s | ✗ figure detection failed |
+| mistralai/mistral-medium-3-5 | 97.5% | 97.7% | - | €0.06 | - | 52s | works |
 | mistralai/mistral-large-2512 | 100% | 97.7% | - | €0.02 | - | 84s | cheapest solid Mistral |
 
 Modality notes: pdf2md sends the PDF as an OpenRouter `file` attachment, so models
