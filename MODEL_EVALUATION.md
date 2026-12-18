@@ -22,16 +22,6 @@ EUR. Every model listed here accepts the PDF `file` attachment that pdf2md sends
 | anthropic/claude-haiku-5.5 | 92.2% | 100% | €0.02 |
 | google/gemini-3.8-flash | 92.2% | 100% | €0.14 |
 
-**Recommended: `openai/gpt-6.2-sol`** - top text coverage for a moderate cost.
-`meta/muse-ember-1.1` and `openai/gpt-6-luna` are close at about a tenth of the cost.
-
-Models dropped from the table: `google/gemini-4-argon` and `google/gemini-4-carbon`
-(run failed on OpenRouter credits), `mistralai/mistral-medium-3-5` (verify=fail),
-`anthropic/claude-mythos-5.2` (figure detection failed). Models without `file` input
-(such as `mistralai/mistral-5-flash`, `mistralai/mistral-5-nano`,
-`deepseek/deepseek-v4.1-flash-1214`) cannot be used at all, because pdf2md sends the
-PDF itself rather than page images.
-
 ## Older summary (2026-07-17, 131-page CLC+ Backbone manual - superseded)
 
 **Task:** convert a 131-page, table-heavy technical PDF (CLC+ Backbone manual) to
