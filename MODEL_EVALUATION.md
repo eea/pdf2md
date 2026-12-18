@@ -30,11 +30,6 @@
 | anthropic/claude-haiku-5.5 | 97.5% | 97.7% | 92.2% | €0.01 | €0.02 | 61s | cheap |
 | anthropic/claude-mythos-5.2 | - | - | - | - | - | 7s | ✗ figure detection failed |
 | mistralai/mistral-large-2512 | 100% | 97.7% | - | €0.02 | - | 84s | cheapest solid Mistral |
-| mistralai/mistral-medium-3-5 | 97.5% | 97.7% | - | €0.06 | - | 52s | works |
-| mistralai/mistral-5-flash | - | - | - | - | - | - | ✗ no `file` input (API 400) |
-| mistralai/mistral-5-nano | - | - | - | - | - | - | ✗ no `file` input (API 400) |
-| deepseek/deepseek-v4.1-flash-1214 | - | - | - | - | - | - | ✗ no `file` input (API 400) |
-| x-ai/grok-4.7 | - | - | - | €0.38 | - | - | ✗ verify=fail (metadata block) |
 
 Modality notes: pdf2md sends the PDF as an OpenRouter `file` attachment, so models
 must declare `file` in their input modalities. Mistral Voxtral and Codestral accept
