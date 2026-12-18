@@ -1,41 +1,43 @@
 # pdf2md — Model Evaluation Summary
 
-> **Benchmark 2026-12-18 supersedes the older 131-page run below.** Two fixtures:
-> `1990-2018_PUM_v1_short.pdf` (9 pages) and `pdf2md_edgecases.pdf` (11 pages),
-> both converted with `--postfix 0`. Metric: verify report text and table coverage
-> (fraction of source text/tables surviving into the output). Edge-case =
-> `text_coverage` only; no figures/tables percentage reported there. Costs in EUR
-> from the run log. All models called via OpenRouter. Grok was tested but fails the
-> metadata check and is not recommended.
->
-> **Recommended: `openai/gpt-6.2-sol`** - best all-round inside the file-input
-> requirement. `meta/muse-ember-1.1` ties the top scores at about a tenth of the
-> cost; `google/gemini-3.8-flash` is the current config setting.
+Benchmark run on **2026-12-18** against the bundled edge-case fixture
+`src/pdf2md/tests/fixtures/pdf2md_edgecases.pdf` (11 pages, `--postfix 0`).
+Metric: verify report `text_coverage` and `table_coverage` (fraction of source text
+and tables surviving into the output). All models called via OpenRouter. Costs in
+EUR. Every model listed here accepts the PDF `file` attachment that pdf2md sends.
 
-## Results 2026-12-18 (models with PDF `file` input)
+## Results 2026-12-18
 
-| Model | PUM text | PUM tables | Edge text | Cost PUM | Cost edge | Time PUM | Notes |
-|-------|---------:|-----------:|----------:|---------:|----------:|---------:|-------|
-| **openai/gpt-6.2-sol** | 100% | 98.3% | **95.1%** | €0.14 | €0.17 | 85s | **recommended** |
-| **meta/muse-ember-1.1** | 100% | 98.3% | 93.2% | **€0.01** | **€0.01** | 68s | best value |
-| google/gemini-4-neon | 100% | 98.3% | 94.2% | €0.32 | €0.54 | 191s | strong but slow/costly |
-| google/gemini-4-carbon | 100% | 98.3% | - | €0.41 | - | 284s | PUM only |
-| google/gemini-4-argon | 97.6% | 98.3% | - | €0.17 | - | 103s | |
-| google/gemini-3.8-flash | 100% | 98.3% | 92.2% | €0.07 | €0.14 | 135s | current config |
-| google/gemini-3.5-flash | 98.4% | 98.3% | 94.2% | €0.13 | €0.20 | 66s | old code default |
-| openai/gpt-6.3-astra | 97.5% | 98.3% | - | €0.57 | - | 85s | pricey |
-| openai/gpt-6.1-terra | 97.5% | 98.3% | - | €0.07 | - | 126s | |
-| openai/gpt-6-luna | 99.2% | 97.7% | - | €0.01 | - | 74s | very cheap |
-| anthropic/claude-fable-5.2 | 97.5% | 98.3% | - | €0.66 | - | 104s | pricey |
-| anthropic/claude-haiku-5.5 | 97.5% | 97.7% | 92.2% | €0.01 | €0.02 | 61s | cheap |
-| anthropic/claude-mythos-5.2 | - | - | - | - | - | 7s | ✗ figure detection failed |
-| mistralai/mistral-medium-3-5 | 97.5% | 97.7% | - | €0.06 | - | 52s | works |
-| mistralai/mistral-large-2512 | 100% | 97.7% | - | €0.02 | - | 84s | cheapest solid Mistral |
+| Model | Text | Tables | Cost |
+|-------|-----:|-------:|-----:|
+| openai/gpt-6.3-astra | 97.1% | 100% | €0.68 |
+| **openai/gpt-6.2-sol** | **95.1%** | **100%** | **€0.17** |
+| openai/gpt-6.1-terra | 95.1% | 100% | €0.09 |
+| anthropic/claude-fable-5.2 | 95.1% | 100% | €1.22 |
+| google/gemini-4-neon | 94.2% | 100% | €0.54 |
+| google/gemini-3.5-flash | 94.2% | 100% | €0.20 |
+| **meta/muse-ember-1.1** | 93.2% | 100% | **€0.01** |
+| openai/gpt-6-luna | 93.2% | 100% | €0.01 |
+| mistralai/mistral-large-2512 | 92.8% | 100% | €0.03 |
+| anthropic/claude-haiku-5.5 | 92.2% | 100% | €0.02 |
+| google/gemini-3.8-flash | 92.2% | 100% | €0.14 |
 
-Modality notes: pdf2md sends the PDF as an OpenRouter `file` attachment, so models
-must declare `file` in their input modalities. Mistral Voxtral and Codestral accept
-`file` but no `image`; the figure step needs image input, so they are not usable.
-Mistral 5 and DeepSeek offer `text,image` only and reject PDFs outright.
+**Recommended: `openai/gpt-6.2-sol`** - top text coverage for a moderate cost.
+`meta/muse-ember-1.1` and `openai/gpt-6-luna` are close at about a tenth of the cost.
+
+Models dropped from the table: `google/gemini-4-argon` and `google/gemini-4-carbon`
+(run failed on OpenRouter credits), `mistralai/mistral-medium-3-5` (verify=fail),
+`anthropic/claude-mythos-5.2` (figure detection failed). Models without `file` input
+(such as `mistralai/mistral-5-flash`, `mistralai/mistral-5-nano`,
+`deepseek/deepseek-v4.1-flash-1214`) cannot be used at all, because pdf2md sends the
+PDF itself rather than page images.
+
+## Older summary (2026-07-17, 131-page CLC+ Backbone manual - superseded)
+
+**Task:** convert a 131-page, table-heavy technical PDF (CLC+ Backbone manual) to
+Quarto/Markdown. **Metric:** automated coverage verify — what fraction of the source
+*text* and *tables* survive into the output. Images stripped first, so this isolates
+**text + table transcription** (the hard part). All models called via OpenRouter.
 
 ## Older summary (2026-07-17, 131-page CLC+ Backbone manual - superseded)
 
