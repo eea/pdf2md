@@ -40,10 +40,3 @@ EUR. Every model listed here accepts the PDF `file` attachment that pdf2md sends
 Top-left = best value. **`openai/gpt-6.2-sol` is the pick**: top-tier text coverage
 at moderate cost. `meta/muse-ember-1.1` and `openai/gpt-6-luna` sit close at about a
 tenth of the cost; `openai/gpt-6.3-astra` leads text but costs ~4× sol.
-
-Models dropped from the table: `google/gemini-4-argon` and `google/gemini-4-carbon`
-(run failed on OpenRouter credits), `mistralai/mistral-medium-3-5` (verify=fail),
-`anthropic/claude-mythos-5.2` (figure detection failed). Models without `file` input
-(such as `mistralai/mistral-5-flash`, `mistralai/mistral-5-nano`,
-`deepseek/deepseek-v4.1-flash-1214`) cannot be used at all, because pdf2md sends the
-PDF itself rather than page images.
