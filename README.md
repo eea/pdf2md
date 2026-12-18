@@ -95,6 +95,7 @@ Then check `verify_report.md` — the document is designed to surface failures i
 - Metadata: YAML frontmatter generation (title detection, date parsing)
 
 Text-only models fail the figure placement check, so stick to multimodal models.
+Benchmark results across providers (2026-12-18) are in [MODEL_EVALUATION.md](MODEL_EVALUATION.md).
 
 ## Known model pitfalls
 
